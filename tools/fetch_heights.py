@@ -2,6 +2,8 @@
 border areas from Overpass, and write them as small per-region files the page loads.
 
 Run from the repo root:  python tools/fetch_heights.py
+Fetch some areas first:  python tools/fetch_heights.py --only 40,-77 36,-77
+  (south-west corners of 4-degree chunks; writes files from whatever is downloaded so far)
 Downloads are cached per chunk in tools/.cache, so a stopped run resumes where it left off.
 Delete that folder to fetch everything fresh.
 
@@ -49,7 +51,7 @@ def query(s, w, n, e):
     body = urllib.parse.urlencode({"data": q}).encode()
     wait = 30
     for attempt in range(12):
-        url = SERVERS[0] if attempt < 8 else SERVERS[1]  # fall back late: its data is older
+        url = SERVERS[0] if attempt % 3 < 2 else SERVERS[1]  # mostly the main server; the backup's data is older
         try:
             req = urllib.request.Request(url, data=body, headers={"User-Agent": UA})
             with urllib.request.urlopen(req, timeout=360) as r:
@@ -74,7 +76,11 @@ def chunks():
 def main():
     os.makedirs(CACHE, exist_ok=True)
     todo = list(chunks())
-    for i, (s, w, n, e) in enumerate(todo, 1):
+    fetch = todo
+    if "--only" in sys.argv:
+        want = {tuple(int(v) for v in a.split(",")) for a in sys.argv[sys.argv.index("--only") + 1:]}
+        fetch = [c for c in todo if c[:2] in want]
+    for i, (s, w, n, e) in enumerate(fetch, 1):
         f = os.path.join(CACHE, f"{s}_{w}_{n}_{e}.json")
         if os.path.exists(f):
             continue
@@ -82,12 +88,15 @@ def main():
         j = query(s, w, n, e)
         with open(f, "w", encoding="utf-8") as fh:
             json.dump(j["elements"], fh)
-        print(f"[{i}/{len(todo)}] {s},{w}: {len(j['elements'])} in {time.time()-t:.0f}s", flush=True)
+        print(f"[{i}/{len(fetch)}] {s},{w}: {len(j['elements'])} in {time.time()-t:.0f}s", flush=True)
         time.sleep(5)  # be gentle with the shared server
 
     tiles, seen = {}, set()
     for s, w, n, e in todo:
-        with open(os.path.join(CACHE, f"{s}_{w}_{n}_{e}.json"), encoding="utf-8") as fh:
+        f = os.path.join(CACHE, f"{s}_{w}_{n}_{e}.json")
+        if not os.path.exists(f):
+            continue
+        with open(f, encoding="utf-8") as fh:
             for el in json.load(fh):
                 key = el["type"][0] + str(el["id"])
                 if key in seen:
@@ -102,7 +111,7 @@ def main():
                     continue
                 seen.add(key)
                 t = f"{math.floor(lat)}_{math.floor(lon)}"
-                tiles.setdefault(t, []).append([round(lon, 5), round(lat, 5), round(m, 3), key])
+                tiles.setdefault(t, []).append([round(lon, 5), round(lat, 5), round(m, 4), key])
 
     os.makedirs(OUT, exist_ok=True)
     for old in os.listdir(OUT):

@@ -229,7 +229,7 @@ for(const id of ['hft','hin','w','t'])$(id).addEventListener('input',()=>{
   colorSigns();
 });
 function ftLabel(mtr){
-  const inch=Math.floor(mtr/0.0254+0.01); // round down: never show more room than there is
+  const inch=Math.floor(mtr/0.0254+0.05); // round down: never show more room than there is
   return Math.floor(inch/12)+"'"+(inch%12)+'"';
 }
 // Heights come from this site's heights/ folder (made by tools/fetch_heights.py):
