@@ -31,6 +31,20 @@ ol{margin:6px 0 0;padding-left:22px;color:var(--mute);font-size:14px}
 @keyframes flashRed{50%{opacity:1;background:#ff1a1a88;box-shadow:inset 0 0 0 14px #ff1a1a}}
 @keyframes flashOrange{50%{opacity:1;background:#ff8c0040;box-shadow:inset 0 0 0 10px #ff8c00}}
 #mute{position:absolute;top:10px;right:10px;width:46px;height:46px;padding:0;font-size:22px;background:#182027f0;border:1px solid var(--line);z-index:2}
+.pair{display:flex;align-items:center;gap:4px}
+.pair span{color:var(--mute);font-size:14px}
+label.hl{flex:1.5}
+.search{position:relative;flex:1;display:flex}
+#sugg{position:absolute;top:100%;left:0;right:0;margin:4px 0 0;padding:0;list-style:none;background:#0d1217;border:1px solid var(--line);border-radius:8px;z-index:20;display:none;box-shadow:0 6px 20px #000a;overflow:hidden}
+#sugg li{padding:9px 12px;border-top:1px solid var(--line);cursor:pointer;color:var(--ink);font-size:15px}
+#sugg li:first-child{border-top:0}
+#sugg li.on,#sugg li:hover{background:#22303a}
+#sugg small{display:block;color:var(--mute);font-size:13px}
+#star{background:#0d1217;color:var(--accent);border:1px solid var(--line);padding:10px 12px;display:none}
+.chips{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none}
+.chips:empty{display:none}
+.chip{display:flex;align-items:center;gap:6px;white-space:nowrap;background:#0d1217;color:var(--ink);border:1px solid var(--line);border-radius:18px;padding:6px 6px 6px 12px;font-size:14px;font-weight:600}
+.chip .x{color:var(--mute);padding:0 6px;font-weight:400}
 .arrow{width:40px;height:40px;filter:drop-shadow(0 1px 3px #0009)}
 </style>
 </head>
@@ -38,14 +52,19 @@ ol{margin:6px 0 0;padding-left:22px;color:var(--mute);font-size:14px}
 <div id="app">
   <div id="bar">
     <div class="row">
-      <label>Truck height (ft)<input id="h" type="number" step="0.1" value="13.5" inputmode="decimal"></label>
+      <label class="hl">Truck height<span class="pair"><input id="hft" type="number" min="5" max="20" value="13" inputmode="numeric" aria-label="Height feet"><span>ft</span><input id="hin" type="number" min="0" max="11" value="6" inputmode="numeric" aria-label="Height inches"><span>in</span></span></label>
       <label>Width (ft)<input id="w" type="number" step="0.1" value="8.5" inputmode="decimal"></label>
       <label>Weight (tons)<input id="t" type="number" step="0.5" value="40" inputmode="decimal"></label>
     </div>
     <div class="row">
-      <input id="dest" type="search" placeholder="Destination address" autocomplete="off">
+      <div class="search">
+        <input id="dest" type="search" placeholder="Destination address" autocomplete="off" role="combobox" aria-controls="sugg" aria-expanded="false">
+        <ul id="sugg" role="listbox"></ul>
+      </div>
+      <button id="star" title="Save as favorite" aria-label="Save as favorite">&#9734;</button>
       <button id="go">Route</button>
     </div>
+    <div id="favs" class="chips"></div>
   </div>
   <div id="mapwrap">
     <div id="map"></div>
@@ -57,7 +76,7 @@ ol{margin:6px 0 0;padding-left:22px;color:var(--mute);font-size:14px}
     <div id="sum">Waiting for GPS...</div>
     <div id="err"></div>
     <ol id="steps"></ol>
-    <div class="warn">Routing and the height signs on the map use OpenStreetMap clearance tags (red = no go, orange = 1 to 6 inches to spare, go slow). Bridges nobody has tagged show no sign, so watch posted clearance signs.</div>
+    <div class="warn">Routing and the height signs on the map use OpenStreetMap clearance tags (red = no go, orange = 1 to 6 inches to spare, go slow). Bridges nobody has tagged show no sign, so watch posted clearance signs.<span id="hdate"></span></div>
   </div>
 </div>
 <div id="flash"></div>
@@ -171,7 +190,7 @@ else navigator.geolocation.watchPosition(p=>onFix(p.coords,performance.now()),
   e=>setErr('GPS error: '+e.message+'. Allow location access.'),
   {enableHighAccuracy:true,maximumAge:0});
 
-// ---- Clearance signs from OpenStreetMap (via Overpass) ----
+// ---- Clearance signs from OpenStreetMap ----
 const SIGN_OPTS={pixelRatio:2,stretchX:[[12,36]],stretchY:[[12,36]],content:[12,12,36,36]};
 function signImg(fill){
   const c=document.createElement('canvas');c.width=c.height=48;const g=c.getContext('2d');
@@ -183,88 +202,56 @@ function signImg(fill){
 // 1 to 6 in = orange (passable, go slow), more = grey.
 const IN=0.0254, MARGIN=1*IN, CAUTION=6*IN;
 function signLevel(m){
-  const tm=(+$('h').value||0)*0.3048;
+  const tm=truckM();
   return m<tm+MARGIN-0.001?'red':m<=tm+CAUTION+0.001?'orange':'ok';
 }
 function colorSigns(){
   if(!map.getLayer('clear'))return;
-  const tm=(+$('h').value||0)*0.3048, e=0.001; // exact ft->m, 1 mm slack at the edges
+  const tm=truckM(), e=0.001; // 1 mm slack at the edges
   map.setLayoutProperty('clear','icon-image',['case',
     ['<',['get','m'],tm+MARGIN-e],'sign-low',
     ['<=',['get','m'],tm+CAUTION+e],'sign-warn','sign-ok']);
 }
-$('h').addEventListener('input',colorSigns);
-// OSM writes heights as "4.1", "4.1 m", "13'6\"", "13 ft", ... Returns metres or null.
-function parseH(v){
-  if(!v)return null;
-  v=v.trim().replace(/[’′]/g,"'").replace(/[”″]|''/g,'"');
-  let m=v.match(/^(\d+(?:\.\d+)?)\s*m?$/);if(m)return +m[1];
-  m=v.match(/^(\d+)\s*(?:'|ft)\s*(?:(\d+(?:\.\d+)?)\s*(?:"|in)?)?$/);if(m)return (+m[1]*12+(+m[2]||0))*0.0254;
-  return null;
-}
+// Truck size: height as feet + inches; remembered on this phone.
+function truckM(){return ((+$('hft').value||0)*12+(+$('hin').value||0))*0.0254}
+function truckLabel(){return (+$('hft').value||0)+"'"+(+$('hin').value||0)+'"'}
+try{const t=JSON.parse(localStorage.getItem('trTruck'));if(t){$('hft').value=t.ft;$('hin').value=t.in;$('w').value=t.w;$('t').value=t.t}}catch(e){}
+for(const id of ['hft','hin','w','t'])$(id).addEventListener('input',()=>{
+  // 14 in -> 1 ft 2 in
+  if(+$('hin').value>11){$('hft').value=(+$('hft').value||0)+Math.floor($('hin').value/12);$('hin').value=$('hin').value%12}
+  localStorage.setItem('trTruck',JSON.stringify({ft:$('hft').value,in:$('hin').value,w:$('w').value,t:$('t').value}));
+  colorSigns();
+});
 function ftLabel(mtr){
   const inch=Math.floor(mtr/0.0254+0.01); // round down: never show more room than there is
   return Math.floor(inch/12)+"'"+(inch%12)+'"';
 }
-const TZ=12, tiles=new Map(), signs=new Map();
-const lon2t=l=>Math.floor((l+180)/360*2**TZ);
-const lat2t=a=>{const r=a*D2R;return Math.floor((1-Math.log(Math.tan(r)+1/Math.cos(r))/Math.PI)/2*2**TZ)};
-const t2lon=x=>x/2**TZ*360-180;
-const t2lat=y=>Math.atan(Math.sinh(Math.PI-2*Math.PI*y/2**TZ))/D2R;
-let signBusy=false, lastSignCheck=0, signRetryAt=0, signBackoff=0;
-// Public Overpass servers are free and sometimes slow or down: try each in turn,
-// starting with the one that answered last time.
-const OVERPASS=['https://overpass-api.de/api/interpreter','https://overpass.private.coffee/api/interpreter'];
-let opFirst=0;
-async function overpass(q){
-  for(let k=0;k<OVERPASS.length;k++){
-    const i=(opFirst+k)%OVERPASS.length, ac=new AbortController(), to=setTimeout(()=>ac.abort(),60000);
-    try{
-      const r=await fetch(OVERPASS[i],{method:'POST',body:'data='+encodeURIComponent(q),headers:{'Content-Type':'application/x-www-form-urlencoded'},signal:ac.signal});
-      const j=r.ok?await r.json():null;
-      if(j&&Array.isArray(j.elements)){opFirst=i;return j}
-    }catch(e){}finally{clearTimeout(to)}
+// Heights come from this site's heights/ folder (made by tools/fetch_heights.py):
+// one file per 1x1 degree square; we load the square we're in and its 8 neighbours.
+const signs=new Map(), sq=new Map(); // square -> 'busy' | 'ok' | time to retry
+let hIndex=null;
+fetch('heights/index.json').then(r=>r.json()).then(j=>{
+  hIndex=new Set(j.tiles);$('hdate').textContent=' Height data from '+j.date+'.';loadSigns();
+}).catch(()=>{});
+function loadSquares(lon,lat){
+  const la=Math.floor(lat), lo=Math.floor(lon);
+  for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){
+    const k=(la+dy)+'_'+(lo+dx), st=sq.get(k);
+    if(!hIndex.has(k)||st==='busy'||st==='ok'||(st&&Date.now()<st))continue;
+    sq.set(k,'busy');
+    fetch('heights/'+k+'.json').then(r=>{if(!r.ok)throw 0;return r.json()}).then(rows=>{
+      for(const [x,y,m,id] of rows)signs.set(id,{type:'Feature',properties:{id,m,label:ftLabel(m)},geometry:{type:'Point',coordinates:[x,y]}});
+      sq.set(k,'ok');
+      map.getSource('clear').setData({type:'FeatureCollection',features:[...signs.values()]});
+    }).catch(()=>sq.set(k,Date.now()+30000));
   }
-  throw new Error('no Overpass server answered');
 }
-async function loadSigns(){
-  const now=Date.now();
-  if(signBusy||!loaded||map.getZoom()<12||now-lastSignCheck<2000||now<signRetryAt)return;
-  lastSignCheck=now;
-  const b=map.getBounds(), c=map.getCenter(), cx=lon2t(c.lng), cy=lat2t(c.lat);
-  const want=[];
-  for(let x=lon2t(b.getWest());x<=lon2t(b.getEast());x++)
-    for(let y=lat2t(b.getNorth());y<=lat2t(b.getSouth());y++){
-      const st=tiles.has(x+'/'+y);
-      if(st)continue;
-      want.push([x,y,Math.hypot(x-cx,y-cy)]);
-    }
-  if(!want.length)return;
-  const pick=want.sort((a,b)=>a[2]-b[2]).slice(0,4); // nearest first, a few at a time
-  const S=Math.min(...pick.map(t=>t2lat(t[1]+1))),N=Math.max(...pick.map(t=>t2lat(t[1]))),
-        W=Math.min(...pick.map(t=>t2lon(t[0]))),E=Math.max(...pick.map(t=>t2lon(t[0]+1)));
-  const bb=[S,W,N,E].map(v=>v.toFixed(5)).join(',');
-  const q='[out:json][timeout:25];(way["maxheight"]('+bb+');way["maxheight:physical"]('+bb+');node["maxheight"]('+bb+'););out center tags;';
-  signBusy=true;
-  try{
-    const j=await overpass(q);
-    for(const el of j.elements){
-      const m=parseH(el.tags.maxheight)??parseH(el.tags['maxheight:physical']);
-      const lat=el.lat??el.center?.lat, lon=el.lon??el.center?.lon;
-      if(m==null||m<1.5||m>8||lat==null)continue; // skip junk values
-      signs.set(el.type+el.id,{type:'Feature',properties:{id:el.type+el.id,m,label:ftLabel(m)},geometry:{type:'Point',coordinates:[lon,lat]}});
-    }
-    map.getSource('clear').setData({type:'FeatureCollection',features:[...signs.values()]});
-    pick.forEach(t=>tiles.set(t[0]+'/'+t[1],1));
-    signBackoff=0;
-  }catch(e){
-    // Servers busy: wait 15 s, then 30, 60... up to 4 min, as Overpass asks.
-    signBackoff=Math.min(signBackoff?signBackoff*2:15000,240000);
-    signRetryAt=Date.now()+signBackoff;
-  }
-  signBusy=false;
+function loadSigns(){
+  if(!hIndex||!loaded)return;
+  if(fix)loadSquares(fix.lon,fix.lat);
+  if(map.getZoom()>=9){const c=map.getCenter();loadSquares(c.lng,c.lat)}
 }
-setInterval(loadSigns,1000);
+setInterval(loadSigns,2000);
 map.on('moveend',loadSigns);
 
 // ---- Keep the screen on while navigating ----
@@ -289,7 +276,7 @@ function decode(str,prec=6){
   }
   return out;
 }
-let dest=null, rerouting=false;
+let dest=null, destText='', rerouting=false;
 async function route(){
   setErr('');
   keepAwake();
@@ -298,9 +285,14 @@ async function route(){
   if(!q){setErr('Enter a destination.');return}
   $('sum').textContent='Finding destination...';
   try{
-    const g=await (await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=us&q='+encodeURIComponent(q))).json();
-    if(!g.length){setErr('Destination not found.');$('sum').textContent='';return}
-    dest=[+g[0].lat,+g[0].lon];
+    hideSug();
+    if(picked&&picked.text===q)dest=[picked.lat,picked.lon];
+    else{
+      const g=await (await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=us&q='+encodeURIComponent(q))).json();
+      if(!g.length){setErr('Destination not found.');$('sum').textContent='';return}
+      dest=[+g[0].lat,+g[0].lon];
+    }
+    destText=q;
     stopNav();
     await routeTo(false);
   }catch(e){setErr('Request failed: '+e.message)}
@@ -313,7 +305,7 @@ async function routeTo(reroute){
     locations:[{lat:fix.lat,lon:fix.lon,...(reroute&&fix.spd>1?{heading:Math.round(hdgT),heading_tolerance:45}:{})},{lat:dest[0],lon:dest[1]}],
     costing:'truck',
     costing_options:{truck:{
-      height:+(($('h').value/ft)+MARGIN).toFixed(3),
+      height:+(truckM()+MARGIN).toFixed(3),
       width:+(($('w').value/ft)).toFixed(2),
       weight:+(($('t').value*0.907)).toFixed(1)
     }},
@@ -340,13 +332,91 @@ async function routeTo(reroute){
     showRecenter('Start');
   }
   const s=j.trip.summary;
-  $('sum').textContent=s.length.toFixed(1)+' mi, '+Math.round(s.time/60)+' min (avoids under '+$('h').value+' ft + 1 in)';
+  $('sum').textContent=s.length.toFixed(1)+' mi, '+Math.round(s.time/60)+' min (avoids under '+truckLabel()+' + 1 in)';
   const ol=$('steps');ol.innerHTML='';
   for(const m of leg.maneuvers){const li=document.createElement('li');li.textContent=m.instruction;ol.appendChild(li)}
+  $('star').style.display=favs.some(f=>f.lat===dest[0]&&f.lon===dest[1])?'none':'block';
   return true;
 }
 $('go').onclick=route;
-$('dest').addEventListener('keydown',e=>{if(e.key==='Enter')route()});
+
+// ---- Address suggestions while typing (Photon: an OpenStreetMap search built for this) ----
+let picked=null, sugItems=[], sugOn=-1, sugTimer=0, sugSeq=0;
+function placeText(p){
+  const street=[p.housenumber,p.street].filter(Boolean).join(' ');
+  const town=p.city||p.town||p.village||p.district||p.county;
+  const first=p.name&&p.name!==street?p.name:street||p.name||'';
+  const rest=[first===p.name&&street?street:'',town,p.state,p.postcode].filter(Boolean);
+  return {first,rest:rest.join(', ')};
+}
+function hideSug(){$('sugg').style.display='none';$('dest').setAttribute('aria-expanded','false');sugItems=[];sugOn=-1}
+function drawSug(){
+  const ul=$('sugg');ul.innerHTML='';
+  sugItems.forEach((it,i)=>{
+    const li=document.createElement('li');li.setAttribute('role','option');if(i===sugOn)li.className='on';
+    li.textContent=it.first;const sm=document.createElement('small');sm.textContent=it.rest;li.appendChild(sm);
+    li.addEventListener('pointerdown',e=>{e.preventDefault();pick(it)});
+    ul.appendChild(li);
+  });
+  ul.style.display=sugItems.length?'block':'none';
+  $('dest').setAttribute('aria-expanded',sugItems.length?'true':'false');
+}
+function pick(it){$('dest').value=it.text;picked=it;hideSug();$('dest').blur();route()}
+async function suggest(q){
+  const seq=++sugSeq;
+  let url='https://photon.komoot.io/api/?limit=10&lang=en&q='+encodeURIComponent(q);
+  const c=fix?[fix.lat,fix.lon]:[map.getCenter().lat,map.getCenter().lng];
+  url+='&lat='+c[0].toFixed(4)+'&lon='+c[1].toFixed(4); // nearer places first
+  try{
+    const j=await (await fetch(url)).json();
+    if(seq!==sugSeq||document.activeElement!==$('dest'))return;
+    const seen=new Set();
+    sugItems=j.features.filter(f=>f.properties.countrycode==='US').map(f=>{
+      const t=placeText(f.properties);
+      return {...t,text:[t.first,t.rest].filter(Boolean).join(', '),lat:f.geometry.coordinates[1],lon:f.geometry.coordinates[0]};
+    }).filter(it=>it.first&&!seen.has(it.text)&&seen.add(it.text)).slice(0,5);
+    sugOn=-1;drawSug();
+  }catch(e){}
+}
+$('dest').addEventListener('input',()=>{
+  picked=null;clearTimeout(sugTimer);
+  const q=$('dest').value.trim();
+  if(q.length<3){sugSeq++;hideSug();return}
+  sugTimer=setTimeout(()=>suggest(q),250);
+});
+$('dest').addEventListener('keydown',e=>{
+  if(e.key==='ArrowDown'&&sugItems.length){sugOn=(sugOn+1)%sugItems.length;drawSug();e.preventDefault()}
+  else if(e.key==='ArrowUp'&&sugItems.length){sugOn=(sugOn-1+sugItems.length)%sugItems.length;drawSug();e.preventDefault()}
+  else if(e.key==='Escape')hideSug();
+  else if(e.key==='Enter'){if(sugOn>=0)pick(sugItems[sugOn]);else{sugSeq++;route()}}
+});
+$('dest').addEventListener('blur',()=>setTimeout(hideSug,150));
+
+// ---- Favorites (kept on this phone) ----
+let favs;
+try{favs=JSON.parse(localStorage.getItem('trFavs'))}catch(e){}
+if(!Array.isArray(favs))favs=[{name:'Big G Movers',text:'26 Oliver Street, Metuchen, NJ 08840',lat:40.539111,lon:-74.3713255}];
+function saveFavs(){localStorage.setItem('trFavs',JSON.stringify(favs));drawFavs()}
+function drawFavs(){
+  const box=$('favs');box.innerHTML='';
+  favs.forEach((f,i)=>{
+    const b=document.createElement('button');b.className='chip';b.title=f.text;
+    b.append('\u2605 '+f.name);
+    const x=document.createElement('span');x.className='x';x.textContent='\u00d7';x.setAttribute('aria-label','Remove '+f.name);
+    x.addEventListener('click',e=>{e.stopPropagation();if(confirm('Remove "'+f.name+'" from favorites?')){favs.splice(i,1);saveFavs()}});
+    b.appendChild(x);
+    b.addEventListener('click',()=>{$('dest').value=f.text;picked={text:f.text,lat:f.lat,lon:f.lon};route()});
+    box.appendChild(b);
+  });
+}
+drawFavs();
+$('star').onclick=()=>{
+  if(!dest)return;
+  const name=prompt('Name for this favorite:',destText.split(',')[0]);
+  if(!name)return;
+  favs.push({name:name.trim(),text:destText,lat:dest[0],lon:dest[1]});saveFavs();
+  $('star').style.display='none';
+};
 
 // ---- Low-bridge warning ----
 // About 30 s before a red or orange sign that is ahead of us (on the planned route,
