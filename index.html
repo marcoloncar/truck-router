@@ -48,6 +48,12 @@ label.hl{flex:1.5}
 #compass{position:absolute;top:64px;right:10px;width:46px;height:46px;padding:0;font-size:22px;background:#182027f0;border:1px solid var(--line);z-index:2}
 #compass.on{border:2px solid var(--accent);box-shadow:0 0 10px #ffb40080}
 #compass.off{opacity:.45;filter:grayscale(1)}
+.voice{display:flex;align-items:center;gap:8px;margin-top:10px}
+.voice label{flex:none;font-size:14px;color:var(--mute)}
+select{flex:1;background:#0d1217;color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:9px 10px;font:inherit;font-size:16px}
+#vtest{background:#0d1217;color:var(--ink);border:1px solid var(--line);padding:9px 14px}
+#vstat{font-size:13px;color:var(--mute);margin-top:4px}
+#vstat:empty{display:none}
 .arrow{width:40px;height:40px;filter:drop-shadow(0 1px 3px #0009)}
 </style>
 </head>
@@ -81,6 +87,8 @@ label.hl{flex:1.5}
     <div id="err"></div>
     <ol id="steps"></ol>
     <div class="warn">Routing and the height signs on the map use OpenStreetMap clearance tags (red = no go, orange = 1 to 6 inches to spare, go slow). Bridges nobody has tagged show no sign, so watch posted clearance signs.<span id="hdate"></span></div>
+    <div class="voice"><label for="voice">Voice</label><select id="voice"></select><button id="vtest">Test</button></div>
+    <div id="vstat"></div>
   </div>
 </div>
 <div id="flash"></div>
@@ -323,6 +331,7 @@ function onOrient(e){
 let wake=null, wantWake=false;
 async function keepAwake(){
   wantWake=true;
+  unlockAudio();
   enableCompass();
   try{if('wakeLock' in navigator&&!wake){wake=await navigator.wakeLock.request('screen');wake.addEventListener('release',()=>{wake=null})}}catch(e){}
 }
@@ -530,10 +539,86 @@ function bridgeWarn(){
 let muted=localStorage.getItem('trMute')==='1';
 function drawMute(){$('mute').textContent=muted?'\u{1F507}':'\u{1F50A}';$('mute').setAttribute('aria-label',muted?'Unmute voice':'Mute voice')}
 drawMute();
-$('mute').onclick=()=>{muted=!muted;localStorage.setItem('trMute',muted?'1':'0');drawMute();if(muted)speechSynthesis.cancel();else say('Voice on.')};
+$('mute').onclick=()=>{muted=!muted;localStorage.setItem('trMute',muted?'1':'0');drawMute();if(muted)hush();else{unlockAudio();say('Voice on.')}};
+
+// Natural voice: a Piper voice running in tts/worker.js. Until it has loaded (or if it fails),
+// the phone's own voice speaks instead, so directions are never silent.
+const VOICES=[['phone','Phone voice'],['kristin','Kristin (female)'],['ljspeech','LJSpeech (female)'],['kathleen','Kathleen (female)'],
+  ['hifi_tts_92','HiFi 92 (female)'],['norman','Norman (male)'],['john','John (male)'],['bryce','Bryce (male)'],['joe','Joe (male)'],
+  ['mike','Mike (male)'],['sam','Sam (neutral)']];
+let voiceSel=localStorage.getItem('trVoice')||'kristin';
+if(!VOICES.some(v=>v[0]===voiceSel))voiceSel='kristin';
+let voiceReady=null, ttsW=null, ttsSeq=0, queue=[], playing=null, unlocked=false;
+const ttsWait=new Map(), player=new Audio();
+function voiceStatus(t){$('vstat').textContent=t||''}
+$('voice').innerHTML=VOICES.map(([k,n])=>'<option value="'+k+'">'+n+'</option>').join('');
+$('voice').value=voiceSel;
+function loadVoice(v){
+  voiceReady=null;
+  if(v==='phone'){voiceStatus('');return}
+  try{
+    if(!ttsW){ttsW=new Worker('tts/worker.js');ttsW.onmessage=onTts;ttsW.onerror=()=>voiceStatus('Natural voice not available on this phone. Using phone voice.')}
+    voiceStatus('Loading voice\u2026');
+    ttsW.postMessage({type:'load',voice:v});
+  }catch(e){voiceStatus('Natural voice not available on this phone. Using phone voice.')}
+}
+function onTts({data:m}){
+  if(m.type==='progress'&&m.voice===voiceSel)voiceStatus('Loading natural voice (one time only): '+Math.round(m.loaded/1e6)+' of '+Math.round((m.total||63.5e6)/1e6)+' MB. Phone voice speaks until then.');
+  else if(m.type==='ready'&&m.voice===voiceSel){voiceReady=m.voice;voiceStatus('')}
+  else if(m.type==='audio'){const w=ttsWait.get(m.id);ttsWait.delete(m.id);if(w)w.resolve(new Blob([m.wav],{type:'audio/wav'}))}
+  else if(m.type==='error'){
+    if(m.id!=null){const w=ttsWait.get(m.id);ttsWait.delete(m.id);if(w)w.reject(new Error(m.message))}
+    else if(m.voice===voiceSel)voiceStatus('Could not load that voice ('+m.message+'). Using phone voice.');
+  }
+}
+$('voice').onchange=()=>{
+  const old=voiceSel;voiceSel=$('voice').value;localStorage.setItem('trVoice',voiceSel);
+  if(old!=='phone'&&ttsW)ttsW.postMessage({type:'remove',voice:old}); // keep only one voice on the phone
+  hush();loadVoice(voiceSel);
+};
+$('vtest').onclick=()=>{unlockAudio();say('In half a mile, turn right onto Lake Avenue.',true)};
+loadVoice(voiceSel); // starts the one-time download in the background on first visit
+const made=new Map(); // text -> Promise<Blob>, for lines prepared ahead of time
+function synth(text){
+  const key=voiceReady+'|'+text;
+  if(made.has(key))return made.get(key);
+  const p=new Promise((resolve,reject)=>{const id=++ttsSeq;ttsWait.set(id,{resolve,reject});ttsW.postMessage({type:'speak',id,text})});
+  p.catch(()=>made.delete(key));
+  if(made.size>60)made.delete(made.keys().next().value);
+  made.set(key,p);return p;
+}
+function prepare(text){if(voiceReady&&!muted&&text)synth(text)}
+// iPhone only lets a page play sound after a tap: play a silent clip on the first one.
+function unlockAudio(){
+  if(unlocked)return;
+  player.src='data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=';
+  player.play().then(()=>{unlocked=true}).catch(()=>{});
+}
+document.addEventListener('click',unlockAudio);
+function hush(){queue=[];if(playing){player.pause();playing=null}urgentTalking=0;if('speechSynthesis' in window)speechSynthesis.cancel()}
+// Urgent lines (turn now) cut off a heads-up or "continue" line, but never another turn.
+function say(text,urgent){
+  if(muted||!text)return;
+  if(!voiceReady){phoneSay(text,urgent);return}
+  if(urgent&&!(playing&&playing.urgent)){queue=queue.filter(q=>q.urgent);if(playing){player.pause();playing=null}}
+  queue.push({text,urgent,audio:synth(text)}); // start making the audio right away
+  pump();
+}
+async function pump(){
+  if(playing||!queue.length)return;
+  const item=playing=queue.shift();
+  let blob;
+  try{blob=await item.audio}catch(e){if(playing===item)playing=null;phoneSay(item.text,item.urgent);pump();return}
+  if(playing!==item)return; // cut off while it was being made
+  const u=URL.createObjectURL(blob);
+  const done=()=>{URL.revokeObjectURL(u);if(playing===item){playing=null;pump()}};
+  player.onended=player.onerror=done;
+  player.src=u;
+  player.play().catch(()=>{done();phoneSay(item.text,item.urgent)});
+}
 // Urgent lines (turn now) cut off a heads-up or "continue" line, but never another turn.
 let urgentTalking=0;
-function say(text,urgent){
+function phoneSay(text,urgent){
   if(muted||!text||!('speechSynthesis' in window))return;
   if(urgent&&!urgentTalking)speechSynthesis.cancel();
   const u=new SpeechSynthesisUtterance(text);u.lang='en-US';
@@ -548,6 +633,7 @@ function distPhrase(m){
   if(mi>=0.2)return 'In a quarter mile';
   return 'In '+Math.max(100,Math.round(m*3.28084/100)*100)+' feet';
 }
+function alertText(m,dk){const a=m.verbal_transition_alert_instruction||m.instruction;return distPhrase(dk)+', '+a.charAt(0).toLowerCase()+a.slice(1)}
 function fmtDist(m){const mi=m/1609.34;return mi>=0.1?mi.toFixed(1)+' mi':Math.max(50,Math.round(m*3.28084/50)*50)+' ft'}
 
 // nav: the active route with distance along it (m) for every shape point and maneuver.
@@ -569,7 +655,7 @@ function startNav(){
   say(nav.mans[0].verbal_pre_transition_instruction||nav.mans[0].instruction,true);
   navUpdate();
 }
-function stopNav(){navOn=false;nav=null;urgentTalking=0;$('banner').style.display='none';if('speechSynthesis' in window)speechSynthesis.cancel()}
+function stopNav(){navOn=false;nav=null;$('banner').style.display='none';hush()}
 
 // Called on every GPS fix: find where we are on the route and speak what's coming.
 function navUpdate(){
@@ -604,6 +690,10 @@ function navUpdate(){
   const earlyAt=Math.max(300,Math.min(3200,spd*45)), finalAt=Math.max(50,Math.min(400,spd*8));
   $('banner').style.display='block';
   $('banner').textContent=fmtDist(dk)+'  \u00b7  '+m.instruction;
+  // Make the next lines' audio now, so they play the moment they're due.
+  prepare(m.verbal_pre_transition_instruction||m.instruction);
+  if(!nav.early.has(k))prepare(alertText(m,Math.min(dk,earlyAt)));
+  if(mans[k+1])prepare(mans[k+1].verbal_pre_transition_instruction||mans[k+1].instruction);
   // "Continue for 3 miles" once we're on the new road, if the next turn is far.
   const prev=k-1;
   if(prev>0&&!nav.post.has(prev)&&along>mans[prev].d+30&&dk>earlyAt*1.5){
@@ -615,8 +705,7 @@ function navUpdate(){
     if(k===mans.length-1)setTimeout(stopNav,8000); // arrived
   }else if(!nav.early.has(k)&&dk<=earlyAt&&dk>finalAt*1.5){
     nav.early.add(k);
-    const a=m.verbal_transition_alert_instruction||m.instruction;
-    say(distPhrase(dk)+', '+a.charAt(0).toLowerCase()+a.slice(1));
+    say(alertText(m,dk));
   }
 }
 </script>
