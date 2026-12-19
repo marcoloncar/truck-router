@@ -74,6 +74,11 @@ body.closed .warn{display:none}
 #markdlg p{margin:0;color:var(--mute);font-size:14px}
 #markdlg label{font-size:15px}
 #endbtn{position:absolute;left:10px;bottom:72px;display:none;z-index:2;background:var(--bad);color:#fff;box-shadow:0 2px 10px #0008;font-size:17px;padding:12px 14px}
+#choices{background:var(--card);padding:8px 12px;display:flex;flex-direction:column;gap:8px;border-top:1px solid var(--line)}
+#choices[hidden]{display:none}
+.choice{display:flex;flex-direction:column;align-items:flex-start;text-align:left;background:#0d1217;color:var(--ink);border:1px solid var(--line);border-left:8px solid;padding:10px 14px}
+.choice b{font-size:19px}
+.choice small{color:var(--mute);font-weight:400;font-size:14px}
 .arrow{width:40px;height:40px;filter:drop-shadow(0 1px 3px #0009)}
 </style>
 </head>
@@ -115,6 +120,7 @@ body.closed .warn{display:none}
     <button id="markbtn">&#65291; Bridge</button>
     <button id="endbtn">&#10005; End route</button>
   </div>
+  <div id="choices" hidden></div>
   <div id="info">
     <div id="sum">Waiting for GPS...</div>
     <div id="err"></div>
@@ -153,6 +159,10 @@ map.on('load',()=>{
   // Flat map: 3D buildings hide the road in the tilted view.
   for(const l of map.getStyle().layers)if(l.type==='fill-extrusion')map.setLayoutProperty(l.id,'visibility','none');
   map.addSource('route',{type:'geojson',data:{type:'FeatureCollection',features:[]}});
+  map.addSource('alts',{type:'geojson',data:{type:'FeatureCollection',features:[]}});
+  map.addLayer({id:'alts-casing',type:'line',source:'alts',layout:{'line-cap':'round','line-join':'round'},paint:{'line-color':'#1a1a1a','line-width':10}});
+  map.addLayer({id:'alts-line',type:'line',source:'alts',layout:{'line-cap':'round','line-join':'round'},paint:{'line-color':['get','color'],'line-width':6}});
+  map.on('click','alts-line',e=>{const i=e.features[0].properties.i;if(choiceTrips&&choiceTrips[i]){keepAwake();useTrip(choiceTrips[i],false)}});
   map.addLayer({id:'route-casing',type:'line',source:'route',layout:{'line-cap':'round','line-join':'round'},paint:{'line-color':'#7a5600','line-width':12}});
   map.addLayer({id:'route-line',type:'line',source:'route',layout:{'line-cap':'round','line-join':'round'},paint:{'line-color':'#ffb400','line-width':8}});
   // Clearance signs: a rounded box that stretches around the height text.
@@ -440,16 +450,25 @@ async function routeTo(reroute){
       width:+(($('w').value/ft)).toFixed(2),
       weight:+(($('t').value*0.907)).toFixed(1)
     }},
-    directions_options:{units:'miles'}
+    directions_options:{units:'miles'},
+    ...(reroute?{}:{alternates:2}) // up to 3 routes to choose from
   };
   if(!reroute)$('sum').textContent='Routing...';
   const r=await fetch('https://valhalla1.openstreetmap.de/route?json='+encodeURIComponent(JSON.stringify(body)));
   const j=await r.json();
   if(!dest)return false; // route was ended while this was on its way
   if(!r.ok||!j.trip){if(!reroute){setErr(j.error||'No truck route found.');$('sum').textContent=''}return false}
-  const leg=j.trip.legs[0];
-  const coords=decode(leg.shape).map(p=>[p[1],p[0]]);
   if(!loaded)await new Promise(res=>map.once('load',res));
+  const trips=[j.trip,...(j.alternates||[]).map(a=>a.trip)].filter(Boolean);
+  if(!reroute&&trips.length>1){showChoices(trips);return true}
+  useTrip(j.trip,reroute);
+  return true;
+}
+// Put one planned trip on the map and (unless rerouting mid-drive) start driving it.
+function useTrip(trip,reroute){
+  clearChoices();
+  const leg=trip.legs[0];
+  const coords=decode(leg.shape).map(p=>[p[1],p[0]]);
   map.getSource('route').setData({type:'Feature',properties:{},geometry:{type:'LineString',coordinates:coords}});
   if(destMarker)destMarker.remove();
   destMarker=new maplibregl.Marker({color:'#ff5a4f'}).setLngLat([dest[1],dest[0]]).addTo(map);
@@ -461,12 +480,51 @@ async function routeTo(reroute){
     follow=true;$('recenter').style.display='none';
     setMenu(false);startNav();
   }
-  const s=j.trip.summary;
+  const s=trip.summary;
   $('sum').textContent=s.length.toFixed(1)+' mi, '+Math.round(s.time/60)+' min (avoids under '+truckLabel()+' + 1 in)';
   const ol=$('steps');ol.innerHTML='';
   for(const m of leg.maneuvers){const li=document.createElement('li');li.textContent=m.instruction;ol.appendChild(li)}
   $('star').style.display=favs.some(f=>f.lat===dest[0]&&f.lon===dest[1])?'none':'block';
-  return true;
+}
+
+// ---- Choose between up to 3 routes ----
+const ALT_COLORS=['#ffb400','#3fb6ff','#e05cff'];
+let choiceTrips=null;
+// The main roads a trip uses, longest first: "via I 287, NJ 35".
+function viaText(trip){
+  const len={};
+  for(const m of trip.legs[0].maneuvers)for(const n of (m.street_names||[]).slice(0,1))len[n]=(len[n]||0)+m.length;
+  return Object.entries(len).sort((a,b)=>b[1]-a[1]).slice(0,2).map(e=>e[0]).join(', ');
+}
+function showChoices(trips){
+  choiceTrips=trips;
+  const feats=trips.map((t,i)=>({type:'Feature',properties:{i,color:ALT_COLORS[i]},
+    geometry:{type:'LineString',coordinates:decode(t.legs[0].shape).map(p=>[p[1],p[0]])}})).reverse(); // first on top
+  map.getSource('alts').setData({type:'FeatureCollection',features:feats});
+  map.getSource('route').setData({type:'FeatureCollection',features:[]});
+  if(destMarker)destMarker.remove();
+  destMarker=new maplibregl.Marker({color:'#ff5a4f'}).setLngLat([dest[1],dest[0]]).addTo(map);
+  routed=true;$('endbtn').style.display='block';
+  // whole picture, north up
+  follow=false;setMenu(false);
+  const b=new maplibregl.LngLatBounds();for(const f of feats)for(const c of f.geometry.coordinates)b.extend(c);
+  map.jumpTo({padding:ZERO,pitch:0,bearing:0});
+  map.fitBounds(b,{padding:{top:40,left:30,right:30,bottom:40},duration:0});
+  const fastest=Math.min(...trips.map(t=>t.summary.time));
+  const box=$('choices');box.innerHTML='';
+  trips.forEach((t,i)=>{
+    const b=document.createElement('button');b.className='choice';b.style.borderLeftColor=ALT_COLORS[i];
+    const big=document.createElement('b');big.textContent=Math.round(t.summary.time/60)+' min \u00b7 '+t.summary.length.toFixed(1)+' mi'+(t.summary.time===fastest?'  (fastest)':'');
+    const sm=document.createElement('small');sm.textContent=viaText(t)?'via '+viaText(t):'';
+    b.append(big,sm);b.onclick=()=>{keepAwake();useTrip(t,false)};
+    box.appendChild(b);
+  });
+  box.hidden=false;
+  $('sum').textContent='Pick a route:';$('steps').innerHTML='';
+}
+function clearChoices(){
+  choiceTrips=null;$('choices').hidden=true;$('choices').innerHTML='';
+  if(map.getSource('alts'))map.getSource('alts').setData({type:'FeatureCollection',features:[]});
 }
 $('go').onclick=route;
 
@@ -967,7 +1025,7 @@ for(const layer of ['clear','clear-dot'])map.on('click',layer,e=>{
 function endRoute(quiet){
   if(!routed)return;
   if(!quiet&&!confirm('End the route?'))return;
-  stopNav();routed=false;dest=null;destText='';
+  stopNav();clearChoices();routed=false;dest=null;destText='';
   if(map.getSource('route'))map.getSource('route').setData({type:'FeatureCollection',features:[]});
   if(destMarker){destMarker.remove();destMarker=null}
   $('steps').innerHTML='';$('err').textContent='';
