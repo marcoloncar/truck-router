@@ -11,14 +11,14 @@
 // otherwise the processor (~90 MB, slower than speaking speed on most phones).
 import { KokoroTTS } from 'https://cdn.jsdelivr.net/npm/kokoro-js@1.2.1/dist/kokoro.web.js';
 
-let tts = null, loading = null, busy = false, seq = 0;
+let tts = null, loading = null, busy = false, seq = 0, small = false;
 const jobs = [];
 
 async function gpuOk() {
   try { return !!(self.navigator.gpu && await navigator.gpu.requestAdapter()); } catch { return false; }
 }
 
-async function load() {
+async function load(small) {
   let last = 0;
   const progress_callback = p => {
     if (p.status !== 'progress' || !/\.onnx$/.test(p.file || '')) return;
@@ -27,7 +27,7 @@ async function load() {
   };
   const id = 'onnx-community/Kokoro-82M-v1.0-ONNX';
   let device = 'wasm';
-  if (await gpuOk()) {
+  if (!small && await gpuOk()) { // the full-size model is too big for an iPhone's browser
     try {
       tts = await KokoroTTS.from_pretrained(id, { dtype: 'fp32', device: 'webgpu', progress_callback });
       await tts.generate('Ready.', { voice: 'af_heart' }); // warm up: the first line is always slow
@@ -54,11 +54,12 @@ function run() {
 onmessage = async ({ data: m }) => {
   try {
     if (m.type === 'load') {
-      if (!loading) loading = load();
+      small = !!m.small;
+      if (!loading) loading = load(small);
       await loading;
       if (tts) postMessage({ type: 'ready' });
     } else if (m.type === 'speak') {
-      if (!loading) loading = load();
+      if (!loading) loading = load(small);
       await loading;
       jobs.push({ ...m, pri: m.pri ?? 0, seq: ++seq });
       run();

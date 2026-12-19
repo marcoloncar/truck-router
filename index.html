@@ -678,10 +678,16 @@ $('mute').onclick=()=>{muted=!muted;localStorage.setItem('trMute',muted?'1':'0')
 const VOICES=[['phone','Phone voice'],['af_heart','Heart (female)'],['af_bella','Bella (female)'],['af_nicole','Nicole (female, soft)'],
   ['bf_emma','Emma (female, British)'],['am_michael','Michael (male)'],['am_fenrir','Fenrir (male)'],['am_puck','Puck (male)'],
   ['bm_george','George (male, British)']];
-// Default: Heart. The first visit starts the one-time download (~330 MB with the graphics chip) in the
-// background; the phone voice speaks until it's ready. Anyone can switch to "Phone voice" to skip it.
-let voiceSel=localStorage.getItem('trVoice')||'af_heart';
-if(!VOICES.some(v=>v[0]===voiceSel))voiceSel='af_heart'; // also moves anyone off the old Piper voices
+// Default: Heart, except on iPhone/iPad, where the phone voice is the default: Safari there runs out
+// of memory with the full-size model and kills the page, so iPhones only ever get the small one.
+const IOS=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+const DEFVOICE=IOS?'phone':'af_heart';
+let voiceSel=localStorage.getItem('trVoice')||DEFVOICE;
+if(!VOICES.some(v=>v[0]===voiceSel))voiceSel=DEFVOICE; // also moves anyone off the old Piper voices
+// Crash guard: if the page died while the natural voice was loading last time, don't try again.
+let crashed=false;
+try{if(localStorage.getItem('trVoiceLoading')==='1'&&voiceSel!=='phone'){crashed=true;voiceSel='phone';localStorage.setItem('trVoice','phone')}
+    localStorage.removeItem('trVoiceLoading')}catch(e){}
 let engineReady=false, engineDevice='', voiceReady=null, ttsW=null, ttsSeq=0, queue=[], playing=null, unlocked=false;
 const ttsWait=new Map(), player=new Audio();
 function voiceStatus(t,cls){$('vstat').textContent=t||'';$('vstat').className=cls||''}
@@ -698,16 +704,17 @@ function loadEngine(){
     ttsW=new Worker('tts/kokoro-worker.js',{type:'module'});ttsW.onmessage=onTts;
     ttsW.onerror=e=>voiceStatus('Natural voice can\u2019t start on this phone ('+(e.message||'worker error')+'). Using phone voice.','bad');
     if(voiceSel!=='phone')voiceStatus('Natural voice: starting\u2026');
-    ttsW.postMessage({type:'load'});
+    try{localStorage.setItem('trVoiceLoading','1')}catch(e){}
+    ttsW.postMessage({type:'load',small:IOS});
   }catch(e){voiceStatus('Natural voice can\u2019t start on this phone ('+e.message+'). Using phone voice.','bad')}
 }
 function onTts({data:m}){
-  if(m.type==='progress'){if(voiceSel!=='phone')voiceStatus('Natural voice: downloading (one time only) '+Math.round(m.loaded/1e6)+' of '+Math.round((m.total||326e6)/1e6)+' MB. Robot phone voice speaks until it\u2019s ready.')}
-  else if(m.type==='ready'){engineReady=true;engineDevice=m.device||engineDevice;readyText()}
+  if(m.type==='progress'){if(voiceSel!=='phone')voiceStatus('Natural voice: downloading (one time only) '+Math.round(m.loaded/1e6)+' of '+Math.round((m.total||(IOS?92e6:326e6))/1e6)+' MB. Robot phone voice speaks until it\u2019s ready.')}
+  else if(m.type==='ready'){try{localStorage.removeItem('trVoiceLoading')}catch(e){}engineReady=true;engineDevice=m.device||engineDevice;readyText()}
   else if(m.type==='audio'){const w=ttsWait.get(m.id);ttsWait.delete(m.id);if(w)w.resolve(new Blob([m.wav],{type:'audio/wav'}))}
   else if(m.type==='error'){
     if(m.id!=null){const w=ttsWait.get(m.id);ttsWait.delete(m.id);if(w)w.reject(new Error(m.message))}
-    else{voiceStatus('Couldn\u2019t load the natural voice ('+m.message+'). Using phone voice.','bad');ttsW=null}
+    else{try{localStorage.removeItem('trVoiceLoading')}catch(e){}voiceStatus('Couldn\u2019t load the natural voice ('+m.message+'). Using phone voice.','bad');ttsW=null}
   }
 }
 $('voice').onchange=()=>{
@@ -722,7 +729,8 @@ $('vtest').onclick=()=>{
   if(!voiceReady){$('vstat').classList.add('bad');if(!ttsW)loadEngine();return} // status says how far the download is
   say(line,true);
 };
-if(voiceSel!=='phone')loadEngine(); // starts the one-time download in the background on first visit
+if(crashed){$('voice').value='phone';voiceStatus('The natural voice used up this phone\u2019s memory and the page crashed, so it\u2019s switched off. Using the phone voice.','bad')}
+else if(voiceSel!=='phone')loadEngine(); // starts the one-time download in the background on first visit
 const made=new Map(); // voice|text -> Promise<Blob>, for lines prepared ahead of time
 // pri 0 = needed now (goes first), 1 = made ahead of time.
 function synth(text,pri=0){
