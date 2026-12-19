@@ -576,9 +576,10 @@ $('mute').onclick=()=>{muted=!muted;localStorage.setItem('trMute',muted?'1':'0')
 const VOICES=[['phone','Phone voice'],['af_heart','Heart (female)'],['af_bella','Bella (female)'],['af_nicole','Nicole (female, soft)'],
   ['bf_emma','Emma (female, British)'],['am_michael','Michael (male)'],['am_fenrir','Fenrir (male)'],['am_puck','Puck (male)'],
   ['bm_george','George (male, British)']];
-// Natural voices are opt-in: picking one starts a big one-time download (~330 MB with the graphics chip).
-let voiceSel=localStorage.getItem('trVoice')||'phone';
-if(!VOICES.some(v=>v[0]===voiceSel))voiceSel='phone'; // also moves anyone off the old Piper voices
+// Default: Heart. The first visit starts the one-time download (~330 MB with the graphics chip) in the
+// background; the phone voice speaks until it's ready. Anyone can switch to "Phone voice" to skip it.
+let voiceSel=localStorage.getItem('trVoice')||'af_heart';
+if(!VOICES.some(v=>v[0]===voiceSel))voiceSel='af_heart'; // also moves anyone off the old Piper voices
 let engineReady=false, engineDevice='', voiceReady=null, ttsW=null, ttsSeq=0, queue=[], playing=null, unlocked=false;
 const ttsWait=new Map(), player=new Audio();
 function voiceStatus(t,cls){$('vstat').textContent=t||'';$('vstat').className=cls||''}
