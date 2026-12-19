@@ -483,7 +483,7 @@ function drawSug(){
   const ul=$('sugg');ul.innerHTML='';
   sugItems.forEach((it,i)=>{
     const li=document.createElement('li');li.setAttribute('role','option');if(i===sugOn)li.className='on';
-    li.textContent=it.first;const sm=document.createElement('small');sm.textContent=it.rest;li.appendChild(sm);
+    li.textContent=it.first;const sm=document.createElement('small');sm.textContent=it.rest+(it.mi!=null?'  \u00b7  '+(it.mi<10?it.mi.toFixed(1):Math.round(it.mi))+' mi':'');li.appendChild(sm);
     li.addEventListener('pointerdown',e=>{e.preventDefault();pick(it)});
     ul.appendChild(li);
   });
@@ -491,33 +491,60 @@ function drawSug(){
   $('dest').setAttribute('aria-expanded',sugItems.length?'true':'false');
 }
 // The suggestion service only knows house numbers someone added to OpenStreetMap one by one.
-// So: the first line is always exactly what was typed (looked up with the full address search,
-// which estimates house numbers along a street), and picking a street keeps the typed number.
+// So when it only knows the street, we build the full address with the typed number ourselves,
+// and look up the exact house when it's picked (the full search estimates numbers along a street).
 let sugQuery='', pickFallback=null;
 function pick(it){
   hideSug();$('dest').blur();pickFallback=null;
-  const num=(sugQuery.match(/^\s*(\d+[A-Za-z]?)\s+\S/)||[])[1];
-  if(it.exact){$('dest').value=it.text;picked=null}
-  else if(num&&it.street){$('dest').value=num+' '+it.text;picked=null;pickFallback=it} // the house, not mid-street
-  else{$('dest').value=it.text;picked=it}
+  $('dest').value=it.text;
+  if(it.exact)picked=null;
+  else if(it.house){picked=null;pickFallback=it} // find the house; the street if the house isn't known
+  else picked=it;
   route();
 }
+const ABBR={st:'street',ave:'avenue',av:'avenue',rd:'road',dr:'drive',ln:'lane',blvd:'boulevard',hwy:'highway',
+  pkwy:'parkway',ct:'court',pl:'place',ter:'terrace',cir:'circle',sq:'square',tpke:'turnpike',mt:'mount',ft:'fort'};
+// Words typed must all be in the suggestion: words of 3+ letters as the start of a word (abbreviations
+// spelled out), numbers after the house number exactly ("route 1" is not "route 18").
+function matches(q,txt){
+  const hay=' '+txt.toLowerCase().replace(/[^a-z0-9]+/g,' ')+' ';
+  return q.toLowerCase().replace(/^\s*\d+[a-z]?\s+/,'').replace(/[^a-z0-9 ]+/g,' ').split(/\s+/).filter(Boolean).every(w=>{
+    if(/^\d+$/.test(w))return hay.includes(' '+w+' ');
+    w=ABBR[w]||w;
+    return w.length<3||hay.includes(' '+w.slice(0,6));
+  });
+}
+function miles(lat,lon){const c=fix?[fix.lat,fix.lon]:[map.getCenter().lat,map.getCenter().lng];
+  return Math.hypot((lon-c[1])*Math.cos(c[0]*D2R),lat-c[0])*69.05}
 async function suggest(q){
   const seq=++sugSeq;
-  let url='https://photon.komoot.io/api/?limit=10&lang=en&q='+encodeURIComponent(q);
   const c=fix?[fix.lat,fix.lon]:[map.getCenter().lat,map.getCenter().lng];
-  url+='&lat='+c[0].toFixed(4)+'&lon='+c[1].toFixed(4); // nearer places first
+  const num=(q.match(/^\s*(\d+[A-Za-z]?)\s+\S/)||[])[1];
+  // zoom + location_bias_scale: weigh closeness to us much more than how well-known a place is
+  const ask=t=>fetch('https://photon.komoot.io/api/?limit=15&lang=en&zoom=12&location_bias_scale=0.1&q='+encodeURIComponent(t)+
+    '&lat='+c[0].toFixed(4)+'&lon='+c[1].toFixed(4)).then(r=>r.json()).then(j=>j.features).catch(()=>[]);
+  // With a house number, also search the street name alone: the number is what the service doesn't know.
+  const rest=num?q.replace(/^\s*\d+[A-Za-z]?\s+/,''):'';
   try{
-    const j=await (await fetch(url)).json();
+    const lists=await Promise.all(rest?[ask(rest),ask(q)]:[ask(q)]);
     if(seq!==sugSeq||document.activeElement!==$('dest'))return;
-    const seen=new Set();
     sugQuery=q;
-    sugItems=j.features.filter(f=>f.properties.countrycode==='US').map(f=>{
-      const t=placeText(f.properties), p=f.properties;
-      return {...t,text:[t.first,t.rest].filter(Boolean).join(', '),lat:f.geometry.coordinates[1],lon:f.geometry.coordinates[0],
-              street:!p.housenumber&&p.osm_key==='highway'};
-    }).filter(it=>it.first&&!seen.has(it.text)&&seen.add(it.text)).slice(0,4);
-    sugItems.unshift({first:q,rest:'Use this exact address',text:q,exact:true});
+    const seen=new Set(), out=[];
+    for(const f of lists.flat()){
+      const p=f.properties;if(p.countrycode!=='US')continue;
+      const lat=f.geometry.coordinates[1],lon=f.geometry.coordinates[0];
+      let it;
+      if(num&&!p.housenumber&&p.osm_key==='highway'&&p.name){ // street only: add the typed house number
+        const town=p.city||p.town||p.village||p.district||p.county;
+        it={first:num+' '+p.name,rest:[town,p.state,p.postcode].filter(Boolean).join(', '),lat,lon,house:true};
+      }else it={...placeText(p),lat,lon};
+      it.text=[it.first,it.rest].filter(Boolean).join(', ');
+      if(!it.first||seen.has(it.text)||!matches(q,it.text))continue;
+      seen.add(it.text);it.mi=miles(lat,lon);out.push(it);
+    }
+    out.sort((a,b)=>a.mi-b.mi); // nearest first
+    sugItems=out.slice(0,5);
+    sugItems.push({first:'Search for \u201c'+q+'\u201d',rest:'If the address you want isn\u2019t listed above',text:q,exact:true});
     sugOn=-1;drawSug();
   }catch(e){}
 }
@@ -525,7 +552,7 @@ $('dest').addEventListener('input',()=>{
   picked=null;clearTimeout(sugTimer);
   const q=$('dest').value.trim();
   if(q.length<3){sugSeq++;hideSug();return}
-  sugTimer=setTimeout(()=>suggest(q),250);
+  sugTimer=setTimeout(()=>suggest(q),350); // wait for a pause in typing (the free service limits requests)
 });
 $('dest').addEventListener('keydown',e=>{
   if(e.key==='ArrowDown'&&sugItems.length){sugOn=(sugOn+1)%sugItems.length;drawSug();e.preventDefault()}
