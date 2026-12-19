@@ -624,7 +624,11 @@ async function pump(){
   player.onended=player.onerror=done;
   player.src=u;
   player.play().then(()=>{if(/can.t play/.test($('vstat').textContent))voiceStatus('\u2713 '+vname(voiceReady)+' is ready.','ok')})
-    .catch(e=>{voiceStatus('The phone blocked the natural voice ('+e.name+'). Tap Test once, then it should play.','bad');done();phoneSay(item.text,item.urgent)});
+    .catch(e=>{
+      // AbortError = this line was cut off by a newer one (or Test tapped again): nothing went wrong.
+      if(e.name==='AbortError'||playing!==item){done();return}
+      voiceStatus('The phone blocked the natural voice ('+e.name+'). Tap Test once, then it should play.','bad');done();phoneSay(item.text,item.urgent);
+    });
 }
 // Urgent lines (turn now) cut off a heads-up or "continue" line, but never another turn.
 let urgentTalking=0;
