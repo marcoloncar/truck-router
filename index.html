@@ -15,7 +15,7 @@ html,body{height:100%;margin:0;background:var(--bg);color:var(--ink);font:16px/1
 input{flex:1;min-width:0;background:#0d1217;color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:10px;font:inherit}
 input:focus,button:focus-visible{outline:2px solid var(--accent)}
 button{background:var(--accent);color:#111;border:0;border-radius:8px;padding:10px 14px;font:inherit;font-weight:700;cursor:pointer}
-label{font-size:13px;color:var(--mute);display:flex;flex-direction:column;gap:3px;flex:1}
+label{font-size:13px;color:var(--mute);display:flex;flex-direction:column;gap:3px;flex:1;min-width:0}
 #mapwrap{flex:1;min-height:200px;position:relative}
 #map{position:absolute;inset:0}
 #recenter{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);display:none;box-shadow:0 2px 10px #0008;z-index:2}
@@ -33,6 +33,7 @@ ol{margin:6px 0 0;padding-left:22px;color:var(--mute);font-size:14px}
 #mute{position:absolute;top:10px;right:10px;width:46px;height:46px;padding:0;font-size:22px;background:#182027f0;border:1px solid var(--line);z-index:2}
 .pair{display:flex;align-items:center;gap:4px}
 .pair span{color:var(--mute);font-size:14px}
+.pair input{width:0;padding:10px 6px}
 label.hl{flex:1.5}
 .search{position:relative;flex:1;display:flex}
 #sugg{position:absolute;top:100%;left:0;right:0;margin:4px 0 0;padding:0;list-style:none;background:#0d1217;border:1px solid var(--line);border-radius:8px;z-index:20;display:none;box-shadow:0 6px 20px #000a;overflow:hidden}
@@ -48,7 +49,7 @@ label.hl{flex:1.5}
 #compass{position:absolute;top:64px;right:10px;width:46px;height:46px;padding:0;font-size:22px;background:#182027f0;border:1px solid var(--line);z-index:2}
 #compass.on{border:2px solid var(--accent);box-shadow:0 0 10px #ffb40080}
 #compass.off{opacity:.45;filter:grayscale(1)}
-.voice{display:flex;align-items:center;gap:8px;margin-top:10px}
+.voice{display:flex;align-items:center;gap:8px}
 .voice label{flex:none;font-size:14px;color:var(--mute)}
 select{flex:1;background:#0d1217;color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:9px 10px;font:inherit;font-size:16px}
 #vtest{background:#0d1217;color:var(--ink);border:1px solid var(--line);padding:9px 14px}
@@ -56,6 +57,14 @@ select{flex:1;background:#0d1217;color:var(--ink);border:1px solid var(--line);b
 #vstat:empty{display:none}
 #vstat.ok{color:#5fd38a}
 #vstat.bad{color:var(--bad)}
+#bar[hidden]{display:none}
+.big{flex:1;padding:14px;font-size:18px}
+#rec.on{background:var(--bad);color:#fff}
+.ghost{background:#0d1217;color:var(--ink);border:1px solid var(--line)}
+#hide{align-self:center;padding:6px 18px;font-size:14px}
+#recbox audio{width:100%;height:44px;margin-bottom:6px}
+#recbox[hidden]{display:none}
+#show{position:absolute;left:10px;bottom:16px;display:none;z-index:2;background:#182027f0;color:var(--ink);border:1px solid var(--line);box-shadow:0 2px 10px #0008}
 .arrow{width:40px;height:40px;filter:drop-shadow(0 1px 3px #0009)}
 </style>
 </head>
@@ -76,6 +85,16 @@ select{flex:1;background:#0d1217;color:var(--ink);border:1px solid var(--line);b
       <button id="go">Route</button>
     </div>
     <div id="favs" class="chips"></div>
+    <div class="voice"><label for="voice">Voice</label><select id="voice"></select><button id="vtest">Test</button></div>
+    <div id="vstat"></div>
+    <div class="row">
+      <button id="rec" class="big">&#127908; Record a note for Marco</button>
+    </div>
+    <div id="recbox" hidden>
+      <audio id="recplay" controls></audio>
+      <div class="row"><button id="recsend" class="big">Send to Marco</button><button id="recdel" class="ghost">Delete</button></div>
+    </div>
+    <button id="hide" class="ghost">&#9650; Hide menu</button>
   </div>
   <div id="mapwrap">
     <div id="map"></div>
@@ -83,14 +102,13 @@ select{flex:1;background:#0d1217;color:var(--ink);border:1px solid var(--line);b
     <button id="mute" aria-label="Mute voice"></button>
     <button id="compass" aria-pressed="true"></button>
     <button id="recenter">Re-center</button>
+    <button id="show">&#9776; Menu</button>
   </div>
   <div id="info">
     <div id="sum">Waiting for GPS...</div>
     <div id="err"></div>
     <ol id="steps"></ol>
     <div class="warn">Routing and the height signs on the map use OpenStreetMap clearance tags (red = no go, orange = 1 to 6 inches to spare, go slow). Bridges nobody has tagged show no sign, so watch posted clearance signs.<span id="hdate"></span></div>
-    <div class="voice"><label for="voice">Voice</label><select id="voice"></select><button id="vtest">Test</button></div>
-    <div id="vstat"></div>
   </div>
 </div>
 <div id="flash"></div>
@@ -205,7 +223,16 @@ cv.addEventListener('pointermove',e=>{if(down&&Math.hypot(e.clientX-down[0],e.cl
 addEventListener('pointerup',()=>{down=null});
 addEventListener('pointercancel',()=>{down=null});
 cv.addEventListener('wheel',leaveFollow,{passive:true});
-$('recenter').onclick=()=>{if($('recenter').textContent==='Start')startNav();follow=true;$('recenter').style.display='none';keepAwake()};
+$('recenter').onclick=()=>{if($('recenter').textContent==='Start'){startNav();setMenu(false)}follow=true;$('recenter').style.display='none';keepAwake()};
+// Menu: hide it to give the map the whole screen; Start hides it too. Remembered on the phone.
+function setMenu(open){
+  $('bar').hidden=!open;$('show').style.display=open?'none':'block';
+  try{localStorage.setItem('trMenu',open?'1':'0')}catch(e){}
+  setTimeout(()=>map.resize(),0);
+}
+$('hide').onclick=()=>setMenu(false);
+$('show').onclick=()=>setMenu(true);
+if(localStorage.getItem('trMenu')==='0')setMenu(false);
 
 if(!navigator.geolocation){setErr('This browser has no GPS support.')}
 else navigator.geolocation.watchPosition(p=>onFix(p.coords,performance.now()),
@@ -543,60 +570,69 @@ function drawMute(){$('mute').textContent=muted?'\u{1F507}':'\u{1F50A}';$('mute'
 drawMute();
 $('mute').onclick=()=>{muted=!muted;localStorage.setItem('trMute',muted?'1':'0');drawMute();if(muted)hush();else{unlockAudio();say('Voice on.')}};
 
-// Natural voice: a Piper voice running in tts/worker.js. Until it has loaded (or if it fails),
-// the phone's own voice speaks instead, so directions are never silent.
-const VOICES=[['phone','Phone voice'],['kristin','Kristin (female)'],['ljspeech','LJSpeech (female)'],['kathleen','Kathleen (female)'],
-  ['hifi_tts_92','HiFi 92 (female)'],['norman','Norman (male)'],['john','John (male)'],['bryce','Bryce (male)'],['joe','Joe (male)'],
-  ['mike','Mike (male)'],['sam','Sam (neutral)']];
-let voiceSel=localStorage.getItem('trVoice')||'kristin';
-if(!VOICES.some(v=>v[0]===voiceSel))voiceSel='kristin';
-let voiceReady=null, ttsW=null, ttsSeq=0, queue=[], playing=null, unlocked=false;
+// Natural voice: Kokoro, running in tts/kokoro-worker.js. One download (~90 MB, once) holds every
+// voice, so switching voices costs nothing. Until it has loaded (or if it fails), the phone's own
+// voice speaks instead, so directions are never silent.
+const VOICES=[['phone','Phone voice'],['af_heart','Heart (female)'],['af_bella','Bella (female)'],['af_nicole','Nicole (female, soft)'],
+  ['bf_emma','Emma (female, British)'],['am_michael','Michael (male)'],['am_fenrir','Fenrir (male)'],['am_puck','Puck (male)'],
+  ['bm_george','George (male, British)']];
+// Natural voices are opt-in: picking one starts a big one-time download (~330 MB with the graphics chip).
+let voiceSel=localStorage.getItem('trVoice')||'phone';
+if(!VOICES.some(v=>v[0]===voiceSel))voiceSel='phone'; // also moves anyone off the old Piper voices
+let engineReady=false, engineDevice='', voiceReady=null, ttsW=null, ttsSeq=0, queue=[], playing=null, unlocked=false;
 const ttsWait=new Map(), player=new Audio();
 function voiceStatus(t,cls){$('vstat').textContent=t||'';$('vstat').className=cls||''}
 const vname=v=>(VOICES.find(x=>x[0]===v)||[,v])[1].replace(/ \(.*/,'');
-$('voice').innerHTML=VOICES.map(([k,n])=>'<option value="'+k+'">'+n+'</option>').join('');
+$('voice').innerHTML='<option value="phone">Phone voice</option><optgroup label="Natural voices: one-time download, up to 330 MB (use Wi-Fi)">'+
+  VOICES.slice(1).map(([k,n])=>'<option value="'+k+'">'+n+'</option>').join('')+'</optgroup>';
 $('voice').value=voiceSel;
-function loadVoice(v){
-  voiceReady=null;
-  if(v==='phone'){voiceStatus('Using the phone\u2019s own voice.');return}
+try{caches.delete('piper-voices')}catch(e){} // free the space the old Piper voice used
+function readyText(){voiceReady=engineReady&&voiceSel!=='phone'?voiceSel:null;
+  if(voiceSel==='phone')voiceStatus('Using the phone\u2019s own voice.');else if(engineReady)voiceStatus('\u2713 '+vname(voiceSel)+' is ready'+(engineDevice==='wasm'?' (slow mode: this phone can\u2019t use its graphics chip for it, so the phone voice will fill in when a line isn\u2019t ready in time).':'.'),'ok')}
+function loadEngine(){
+  if(ttsW)return;
   try{
-    if(!ttsW){ttsW=new Worker('tts/worker.js');ttsW.onmessage=onTts;ttsW.onerror=e=>voiceStatus('Natural voice can\u2019t start on this phone ('+(e.message||'worker error')+'). Using phone voice.','bad')}
-    voiceStatus(vname(v)+': starting\u2026');
-    ttsW.postMessage({type:'load',voice:v});
+    ttsW=new Worker('tts/kokoro-worker.js',{type:'module'});ttsW.onmessage=onTts;
+    ttsW.onerror=e=>voiceStatus('Natural voice can\u2019t start on this phone ('+(e.message||'worker error')+'). Using phone voice.','bad');
+    if(voiceSel!=='phone')voiceStatus('Natural voice: starting\u2026');
+    ttsW.postMessage({type:'load'});
   }catch(e){voiceStatus('Natural voice can\u2019t start on this phone ('+e.message+'). Using phone voice.','bad')}
 }
 function onTts({data:m}){
-  if(m.type==='progress'&&m.voice===voiceSel)voiceStatus(vname(m.voice)+': downloading (one time only) '+Math.round(m.loaded/1e6)+' of '+Math.round((m.total||63.5e6)/1e6)+' MB. Robot phone voice speaks until it\u2019s ready.');
-  else if(m.type==='ready'&&m.voice===voiceSel){voiceReady=m.voice;voiceStatus('\u2713 '+vname(m.voice)+' is ready.','ok')}
+  if(m.type==='progress'){if(voiceSel!=='phone')voiceStatus('Natural voice: downloading (one time only) '+Math.round(m.loaded/1e6)+' of '+Math.round((m.total||326e6)/1e6)+' MB. Robot phone voice speaks until it\u2019s ready.')}
+  else if(m.type==='ready'){engineReady=true;engineDevice=m.device||engineDevice;readyText()}
   else if(m.type==='audio'){const w=ttsWait.get(m.id);ttsWait.delete(m.id);if(w)w.resolve(new Blob([m.wav],{type:'audio/wav'}))}
   else if(m.type==='error'){
     if(m.id!=null){const w=ttsWait.get(m.id);ttsWait.delete(m.id);if(w)w.reject(new Error(m.message))}
-    else if(m.voice===voiceSel)voiceStatus('Couldn\u2019t load '+vname(m.voice)+' ('+m.message+'). Using phone voice.','bad');
+    else{voiceStatus('Couldn\u2019t load the natural voice ('+m.message+'). Using phone voice.','bad');ttsW=null}
   }
 }
 $('voice').onchange=()=>{
-  const old=voiceSel;voiceSel=$('voice').value;localStorage.setItem('trVoice',voiceSel);
-  if(old!=='phone'&&ttsW)ttsW.postMessage({type:'remove',voice:old}); // keep only one voice on the phone
-  hush();loadVoice(voiceSel);
+  voiceSel=$('voice').value;localStorage.setItem('trVoice',voiceSel);
+  hush();readyText();
+  if(voiceSel!=='phone'&&!engineReady)loadEngine();
 };
 $('vtest').onclick=()=>{
   unlockAudio();
   const line='In half a mile, turn right onto Lake Avenue.';
   if(voiceSel==='phone'){phoneSay(line,true);return}
-  if(!voiceReady){$('vstat').classList.add('bad');return} // status already says how far the download is
+  if(!voiceReady){$('vstat').classList.add('bad');if(!ttsW)loadEngine();return} // status says how far the download is
   say(line,true);
 };
-loadVoice(voiceSel); // starts the one-time download in the background on first visit
-const made=new Map(); // text -> Promise<Blob>, for lines prepared ahead of time
-function synth(text){
-  const key=voiceReady+'|'+text;
-  if(made.has(key))return made.get(key);
-  const p=new Promise((resolve,reject)=>{const id=++ttsSeq;ttsWait.set(id,{resolve,reject});ttsW.postMessage({type:'speak',id,text})});
-  p.catch(()=>made.delete(key));
+if(voiceSel!=='phone')loadEngine(); // starts the one-time download in the background on first visit
+const made=new Map(); // voice|text -> Promise<Blob>, for lines prepared ahead of time
+// pri 0 = needed now (goes first), 1 = made ahead of time.
+function synth(text,pri=0){
+  const voice=voiceReady,key=voice+'|'+text;
+  const had=made.get(key);
+  if(had){if(pri===0&&had.waiting)ttsW.postMessage({type:'bump',id:had.id});return had.p}
+  const id=++ttsSeq, rec={id,waiting:true};
+  rec.p=new Promise((resolve,reject)=>{ttsWait.set(id,{resolve,reject});ttsW.postMessage({type:'speak',id,text,voice,pri})});
+  rec.p.then(()=>{rec.waiting=false},()=>made.delete(key));
   if(made.size>60)made.delete(made.keys().next().value);
-  made.set(key,p);return p;
+  made.set(key,rec);return rec.p;
 }
-function prepare(text){if(voiceReady&&!muted&&text)synth(text)}
+function prepare(text){if(voiceReady&&!muted&&text)synth(text,1)}
 // iPhone only lets a page play sound after a tap: play a silent clip on the first one.
 function unlockAudio(){
   if(unlocked)return;
@@ -617,13 +653,16 @@ async function pump(){
   if(playing||!queue.length)return;
   const item=playing=queue.shift();
   let blob;
-  try{blob=await item.audio}catch(e){voiceStatus('Natural voice failed ('+e.message+'). Using phone voice for that line.','bad');if(playing===item)playing=null;phoneSay(item.text,item.urgent);pump();return}
+  // Safety net: if the natural voice can't have the line ready in time, the phone voice says it.
+  const late=new Promise(r=>setTimeout(()=>r('late'),item.urgent?2000:4000));
+  try{blob=await Promise.race([item.audio,late])}catch(e){voiceStatus('Natural voice failed ('+e.message+'). Using phone voice for that line.','bad');if(playing===item)playing=null;phoneSay(item.text,item.urgent);pump();return}
   if(playing!==item)return; // cut off while it was being made
+  if(blob==='late'){playing=null;phoneSay(item.text,item.urgent);pump();return}
   const u=URL.createObjectURL(blob);
   const done=()=>{URL.revokeObjectURL(u);if(playing===item){playing=null;pump()}};
   player.onended=player.onerror=done;
   player.src=u;
-  player.play().then(()=>{if(/can.t play/.test($('vstat').textContent))voiceStatus('\u2713 '+vname(voiceReady)+' is ready.','ok')})
+  player.play().then(()=>{if($('vstat').className==='bad'&&voiceReady)readyText()})
     .catch(e=>{
       // AbortError = this line was cut off by a newer one (or Test tapped again): nothing went wrong.
       if(e.name==='AbortError'||playing!==item){done();return}
@@ -722,6 +761,53 @@ function navUpdate(){
     say(alertText(m,dk));
   }
 }
+
+// ---- Voice note for Marco ----
+// Record on the phone, keep it (even if the page is closed) until it's deleted, and send it
+// through the phone's normal share menu (Messages, WhatsApp, email...). Nothing is uploaded anywhere.
+let rec=null, recChunks=[], recBlob=null, recStart=0, recTimer=0, recUrl=null;
+function noteDB(){return new Promise((res,rej)=>{const r=indexedDB.open('trNotes',1);r.onupgradeneeded=()=>r.result.createObjectStore('n');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})}
+async function noteSave(b){try{(await noteDB()).transaction('n','readwrite').objectStore('n').put(b,'last')}catch(e){}}
+async function noteLoad(){try{const db=await noteDB();return await new Promise(r=>{const q=db.transaction('n').objectStore('n').get('last');q.onsuccess=()=>r(q.result||null);q.onerror=()=>r(null)})}catch(e){return null}}
+async function noteClear(){try{(await noteDB()).transaction('n','readwrite').objectStore('n').delete('last')}catch(e){}}
+function showNote(b){
+  recBlob=b;$('recbox').hidden=!b;
+  if(recUrl)URL.revokeObjectURL(recUrl);recUrl=b?URL.createObjectURL(b):null;$('recplay').src=recUrl||'';
+}
+noteLoad().then(b=>{if(b)showNote(b);recLabel()});
+function recLabel(){$('rec').classList.remove('on');$('rec').textContent='\u{1F3A4} '+(recBlob?'Record a new note':'Record a note for Marco')}
+$('rec').onclick=async()=>{
+  if(rec&&rec.state==='recording'){rec.stop();return}
+  if(recBlob&&!confirm('Record a new note? The one you have now will be replaced.'))return;
+  try{
+    const stream=await navigator.mediaDevices.getUserMedia({audio:true});
+    recChunks=[];rec=new MediaRecorder(stream);
+    rec.ondataavailable=e=>{if(e.data.size)recChunks.push(e.data)};
+    rec.onstop=()=>{
+      stream.getTracks().forEach(t=>t.stop());clearInterval(recTimer);
+      const b=new Blob(recChunks,{type:rec.mimeType||'audio/mp4'});
+      showNote(b);noteSave(b);recLabel();
+    };
+    rec.start();recStart=Date.now();hush();
+    $('rec').classList.add('on');
+    const tick=()=>{const t=Math.floor((Date.now()-recStart)/1000);$('rec').textContent='\u25A0 Stop recording   '+Math.floor(t/60)+':'+String(t%60).padStart(2,'0')};
+    tick();recTimer=setInterval(tick,500);
+  }catch(e){alert('The microphone could not be used. Allow microphone access for this page, then try again.')}
+};
+$('recsend').onclick=async()=>{
+  if(!recBlob)return;
+  const ext=/mp4|aac|m4a/.test(recBlob.type)?'m4a':/ogg/.test(recBlob.type)?'ogg':'webm';
+  const d=new Date(),p2=n=>String(n).padStart(2,'0');
+  const name='note-for-marco-'+d.getFullYear()+'-'+p2(d.getMonth()+1)+'-'+p2(d.getDate())+'-'+p2(d.getHours())+p2(d.getMinutes())+'.'+ext;
+  const file=new File([recBlob],name,{type:recBlob.type||'audio/mp4'});
+  if(navigator.canShare&&navigator.canShare({files:[file]})){
+    try{await navigator.share({files:[file],title:'Note for Marco'})}
+    catch(e){if(e.name!=='AbortError')alert('Sending did not work: '+e.message)}
+  }else{ // no share menu (some computers): save the file instead
+    const a=document.createElement('a');a.href=URL.createObjectURL(file);a.download=name;a.click();
+  }
+};
+$('recdel').onclick=()=>{if(confirm('Delete this recording?')){showNote(null);noteClear();recLabel()}};
 </script>
 </body>
 </html>
