@@ -109,9 +109,15 @@ map.on('load',()=>{
   map.addImage('sign-warn',signImg('#e8820c'),SIGN_OPTS);
   map.addImage('sign-ok',signImg('#5b6770'),SIGN_OPTS);
   map.addSource('clear',{type:'geojson',data:{type:'FeatureCollection',features:[]}});
+  // A dot exactly on the bridge, and the height label beside it so it doesn't cover the road.
+  map.addLayer({id:'clear-dot',type:'circle',source:'clear',minzoom:12,paint:{
+    'circle-radius':7,'circle-color':'#5b6770','circle-stroke-color':'#fff','circle-stroke-width':2.5,
+    'circle-pitch-alignment':'viewport'}});
   map.addLayer({id:'clear',type:'symbol',source:'clear',minzoom:12,layout:{
-    'text-field':['get','label'],'text-font':['Noto Sans Bold'],'text-size':13,
-    'icon-image':'sign-ok','icon-text-fit':'both','icon-text-fit-padding':[3,6,3,6],
+    'text-field':['get','label'],'text-font':['Noto Sans Bold'],'text-size':19,
+    'text-anchor':'left','text-offset':[1.3,0],
+    'icon-image':'sign-ok','icon-text-fit':'both','icon-text-fit-padding':[5,9,5,9],
+    'icon-anchor':'left','icon-offset':[0,0],
     'symbol-sort-key':['get','m'],'text-pitch-alignment':'viewport','icon-pitch-alignment':'viewport'
   },paint:{'text-color':'#fff'}});
   colorSigns();
@@ -214,9 +220,9 @@ function signLevel(m){
 function colorSigns(){
   if(!map.getLayer('clear'))return;
   const tm=truckM(), e=0.001; // 1 mm slack at the edges
-  map.setLayoutProperty('clear','icon-image',['case',
-    ['<',['get','m'],tm+MARGIN-e],'sign-low',
-    ['<=',['get','m'],tm+CAUTION+e],'sign-warn','sign-ok']);
+  const lv=(a,b,c)=>['case',['<',['get','m'],tm+MARGIN-e],a,['<=',['get','m'],tm+CAUTION+e],b,c];
+  map.setLayoutProperty('clear','icon-image',lv('sign-low','sign-warn','sign-ok'));
+  map.setPaintProperty('clear-dot','circle-color',lv('#d92b20','#e8820c','#5b6770'));
 }
 // Truck size: height as feet + inches; remembered on this phone.
 function truckM(){return ((+$('hft').value||0)*12+(+$('hin').value||0))*0.0254}
