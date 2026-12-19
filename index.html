@@ -24,6 +24,8 @@ label{font-size:13px;color:var(--mute);display:flex;flex-direction:column;gap:3p
 #err{color:var(--bad)}
 ol{margin:6px 0 0;padding-left:22px;color:var(--mute);font-size:14px}
 .warn{font-size:12px;color:var(--mute);margin-top:6px}
+#banner{position:absolute;top:10px;left:10px;right:66px;display:none;background:#182027f0;border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:19px;font-weight:700;z-index:2;box-shadow:0 2px 10px #0008}
+#mute{position:absolute;top:10px;right:10px;width:46px;height:46px;padding:0;font-size:22px;background:#182027f0;border:1px solid var(--line);z-index:2}
 .arrow{width:40px;height:40px;filter:drop-shadow(0 1px 3px #0009)}
 </style>
 </head>
@@ -42,13 +44,15 @@ ol{margin:6px 0 0;padding-left:22px;color:var(--mute);font-size:14px}
   </div>
   <div id="mapwrap">
     <div id="map"></div>
+    <div id="banner"></div>
+    <button id="mute" aria-label="Mute voice"></button>
     <button id="recenter">Re-center</button>
   </div>
   <div id="info">
     <div id="sum">Waiting for GPS...</div>
     <div id="err"></div>
     <ol id="steps"></ol>
-    <div class="warn">Routing uses OpenStreetMap clearance tags. Missing data is not flagged, so watch posted clearance signs.</div>
+    <div class="warn">Routing and the height signs on the map use OpenStreetMap clearance tags (red = lower than your truck). Bridges nobody has tagged show no sign, so watch posted clearance signs.</div>
   </div>
 </div>
 <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
@@ -71,6 +75,16 @@ map.on('load',()=>{
   map.addSource('route',{type:'geojson',data:{type:'FeatureCollection',features:[]}});
   map.addLayer({id:'route-casing',type:'line',source:'route',layout:{'line-cap':'round','line-join':'round'},paint:{'line-color':'#7a5600','line-width':12}});
   map.addLayer({id:'route-line',type:'line',source:'route',layout:{'line-cap':'round','line-join':'round'},paint:{'line-color':'#ffb400','line-width':8}});
+  // Clearance signs: a rounded box that stretches around the height text.
+  map.addImage('sign-low',signImg('#d92b20'),SIGN_OPTS);
+  map.addImage('sign-ok',signImg('#5b6770'),SIGN_OPTS);
+  map.addSource('clear',{type:'geojson',data:{type:'FeatureCollection',features:[]}});
+  map.addLayer({id:'clear',type:'symbol',source:'clear',minzoom:12,layout:{
+    'text-field':['get','label'],'text-font':['Noto Sans Bold'],'text-size':13,
+    'icon-image':'sign-ok','icon-text-fit':'both','icon-text-fit-padding':[3,6,3,6],
+    'symbol-sort-key':['get','m'],'text-pitch-alignment':'viewport','icon-pitch-alignment':'viewport'
+  },paint:{'text-color':'#fff'}});
+  colorSigns();
   loaded=true;
 });
 
@@ -105,6 +119,7 @@ function onFix(c,t){
     follow=true;
     if(!routed)$('sum').textContent='GPS locked. Enter a destination.';
   }
+  navUpdate();
 }
 
 function tick(now){
@@ -141,12 +156,100 @@ cv.addEventListener('pointermove',e=>{if(down&&Math.hypot(e.clientX-down[0],e.cl
 addEventListener('pointerup',()=>{down=null});
 addEventListener('pointercancel',()=>{down=null});
 cv.addEventListener('wheel',leaveFollow,{passive:true});
-$('recenter').onclick=()=>{follow=true;$('recenter').style.display='none';keepAwake()};
+$('recenter').onclick=()=>{if($('recenter').textContent==='Start')startNav();follow=true;$('recenter').style.display='none';keepAwake()};
 
 if(!navigator.geolocation){setErr('This browser has no GPS support.')}
 else navigator.geolocation.watchPosition(p=>onFix(p.coords,performance.now()),
   e=>setErr('GPS error: '+e.message+'. Allow location access.'),
   {enableHighAccuracy:true,maximumAge:0});
+
+// ---- Clearance signs from OpenStreetMap (via Overpass) ----
+const SIGN_OPTS={pixelRatio:2,stretchX:[[12,36]],stretchY:[[12,36]],content:[12,12,36,36]};
+function signImg(fill){
+  const c=document.createElement('canvas');c.width=c.height=48;const g=c.getContext('2d');
+  g.fillStyle=fill;g.strokeStyle='#fff';g.lineWidth=4;
+  g.beginPath();g.roundRect(2,2,44,44,10);g.fill();g.stroke();
+  return g.getImageData(0,0,48,48);
+}
+// Heights below truck height + the same 0.1 m margin the router uses are red.
+function colorSigns(){
+  if(!map.getLayer('clear'))return;
+  const lim=(+$('h').value||0)/3.28084+0.1;
+  map.setLayoutProperty('clear','icon-image',['case',['<',['get','m'],lim],'sign-low','sign-ok']);
+}
+$('h').addEventListener('input',colorSigns);
+// OSM writes heights as "4.1", "4.1 m", "13'6\"", "13 ft", ... Returns metres or null.
+function parseH(v){
+  if(!v)return null;
+  v=v.trim().replace(/[’′]/g,"'").replace(/[”″]|''/g,'"');
+  let m=v.match(/^(\d+(?:\.\d+)?)\s*m?$/);if(m)return +m[1];
+  m=v.match(/^(\d+)\s*(?:'|ft)\s*(?:(\d+(?:\.\d+)?)\s*(?:"|in)?)?$/);if(m)return (+m[1]*12+(+m[2]||0))*0.0254;
+  return null;
+}
+function ftLabel(mtr){
+  const inch=Math.floor(mtr/0.0254+0.01); // round down: never show more room than there is
+  return Math.floor(inch/12)+"'"+(inch%12)+'"';
+}
+const TZ=12, tiles=new Map(), signs=new Map();
+const lon2t=l=>Math.floor((l+180)/360*2**TZ);
+const lat2t=a=>{const r=a*D2R;return Math.floor((1-Math.log(Math.tan(r)+1/Math.cos(r))/Math.PI)/2*2**TZ)};
+const t2lon=x=>x/2**TZ*360-180;
+const t2lat=y=>Math.atan(Math.sinh(Math.PI-2*Math.PI*y/2**TZ))/D2R;
+let signBusy=false, lastSignCheck=0, signRetryAt=0, signBackoff=0;
+// Public Overpass servers are free and sometimes slow or down: try each in turn,
+// starting with the one that answered last time.
+const OVERPASS=['https://overpass-api.de/api/interpreter','https://overpass.private.coffee/api/interpreter'];
+let opFirst=0;
+async function overpass(q){
+  for(let k=0;k<OVERPASS.length;k++){
+    const i=(opFirst+k)%OVERPASS.length, ac=new AbortController(), to=setTimeout(()=>ac.abort(),45000);
+    try{
+      const r=await fetch(OVERPASS[i],{method:'POST',body:'data='+encodeURIComponent(q),headers:{'Content-Type':'application/x-www-form-urlencoded'},signal:ac.signal});
+      const j=r.ok?await r.json():null;
+      if(j&&Array.isArray(j.elements)){opFirst=i;return j}
+    }catch(e){}finally{clearTimeout(to)}
+  }
+  throw new Error('no Overpass server answered');
+}
+async function loadSigns(){
+  const now=Date.now();
+  if(signBusy||!loaded||map.getZoom()<12||now-lastSignCheck<2000||now<signRetryAt)return;
+  lastSignCheck=now;
+  const b=map.getBounds(), c=map.getCenter(), cx=lon2t(c.lng), cy=lat2t(c.lat);
+  const want=[];
+  for(let x=lon2t(b.getWest());x<=lon2t(b.getEast());x++)
+    for(let y=lat2t(b.getNorth());y<=lat2t(b.getSouth());y++){
+      const st=tiles.has(x+'/'+y);
+      if(st)continue;
+      want.push([x,y,Math.hypot(x-cx,y-cy)]);
+    }
+  if(!want.length)return;
+  const pick=want.sort((a,b)=>a[2]-b[2]).slice(0,4); // nearest first, a few at a time
+  const S=Math.min(...pick.map(t=>t2lat(t[1]+1))),N=Math.max(...pick.map(t=>t2lat(t[1]))),
+        W=Math.min(...pick.map(t=>t2lon(t[0]))),E=Math.max(...pick.map(t=>t2lon(t[0]+1)));
+  const bb=[S,W,N,E].map(v=>v.toFixed(5)).join(',');
+  const q='[out:json][timeout:25];(way["maxheight"]('+bb+');way["maxheight:physical"]('+bb+');node["maxheight"]('+bb+'););out center tags;';
+  signBusy=true;
+  try{
+    const j=await overpass(q);
+    for(const el of j.elements){
+      const m=parseH(el.tags.maxheight)??parseH(el.tags['maxheight:physical']);
+      const lat=el.lat??el.center?.lat, lon=el.lon??el.center?.lon;
+      if(m==null||m<1.5||m>8||lat==null)continue; // skip junk values
+      signs.set(el.type+el.id,{type:'Feature',properties:{m,label:ftLabel(m)},geometry:{type:'Point',coordinates:[lon,lat]}});
+    }
+    map.getSource('clear').setData({type:'FeatureCollection',features:[...signs.values()]});
+    pick.forEach(t=>tiles.set(t[0]+'/'+t[1],1));
+    signBackoff=0;
+  }catch(e){
+    // Servers busy: wait 15 s, then 30, 60... up to 4 min, as Overpass asks.
+    signBackoff=Math.min(signBackoff?signBackoff*2:15000,240000);
+    signRetryAt=Date.now()+signBackoff;
+  }
+  signBusy=false;
+}
+setInterval(loadSigns,1000);
+map.on('moveend',loadSigns);
 
 // ---- Keep the screen on while navigating ----
 let wake=null, wantWake=false;
@@ -170,6 +273,7 @@ function decode(str,prec=6){
   }
   return out;
 }
+let dest=null, rerouting=false;
 async function route(){
   setErr('');
   keepAwake();
@@ -180,43 +284,147 @@ async function route(){
   try{
     const g=await (await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=us&q='+encodeURIComponent(q))).json();
     if(!g.length){setErr('Destination not found.');$('sum').textContent='';return}
-    const d=[+g[0].lat,+g[0].lon];
-    const ft=3.28084;
-    const body={
-      locations:[{lat:fix.lat,lon:fix.lon},{lat:d[0],lon:d[1]}],
-      costing:'truck',
-      costing_options:{truck:{
-        height:+(($('h').value/ft)+0.1).toFixed(2),
-        width:+(($('w').value/ft)).toFixed(2),
-        weight:+(($('t').value*0.907)).toFixed(1)
-      }},
-      directions_options:{units:'miles'}
-    };
-    $('sum').textContent='Routing...';
-    const r=await fetch('https://valhalla1.openstreetmap.de/route?json='+encodeURIComponent(JSON.stringify(body)));
-    const j=await r.json();
-    if(!r.ok||!j.trip){setErr(j.error||'No truck route found.');$('sum').textContent='';return}
-    const leg=j.trip.legs[0];
-    const coords=decode(leg.shape).map(p=>[p[1],p[0]]);
-    if(!loaded)await new Promise(res=>map.once('load',res));
-    map.getSource('route').setData({type:'Feature',properties:{},geometry:{type:'LineString',coordinates:coords}});
-    if(destMarker)destMarker.remove();
-    destMarker=new maplibregl.Marker({color:'#ff5a4f'}).setLngLat([d[1],d[0]]).addTo(map);
-    routed=true;
+    dest=[+g[0].lat,+g[0].lon];
+    stopNav();
+    await routeTo(false);
+  }catch(e){setErr('Request failed: '+e.message)}
+}
+// Plans a truck route from the current position to `dest`.
+// reroute=true keeps the driving view and voice going (used after leaving the route).
+async function routeTo(reroute){
+  const ft=3.28084;
+  const body={
+    locations:[{lat:fix.lat,lon:fix.lon,...(reroute&&fix.spd>1?{heading:Math.round(hdgT),heading_tolerance:45}:{})},{lat:dest[0],lon:dest[1]}],
+    costing:'truck',
+    costing_options:{truck:{
+      height:+(($('h').value/ft)+0.1).toFixed(2),
+      width:+(($('w').value/ft)).toFixed(2),
+      weight:+(($('t').value*0.907)).toFixed(1)
+    }},
+    directions_options:{units:'miles'}
+  };
+  if(!reroute)$('sum').textContent='Routing...';
+  const r=await fetch('https://valhalla1.openstreetmap.de/route?json='+encodeURIComponent(JSON.stringify(body)));
+  const j=await r.json();
+  if(!r.ok||!j.trip){if(!reroute){setErr(j.error||'No truck route found.');$('sum').textContent=''}return false}
+  const leg=j.trip.legs[0];
+  const coords=decode(leg.shape).map(p=>[p[1],p[0]]);
+  if(!loaded)await new Promise(res=>map.once('load',res));
+  map.getSource('route').setData({type:'Feature',properties:{},geometry:{type:'LineString',coordinates:coords}});
+  if(destMarker)destMarker.remove();
+  destMarker=new maplibregl.Marker({color:'#ff5a4f'}).setLngLat([dest[1],dest[0]]).addTo(map);
+  routed=true;
+  setNavRoute(coords,leg.maneuvers);
+  if(!reroute){
     // Show the whole route north-up, then "Start" switches to the driving view.
     follow=false;
     const b=coords.reduce((b,c)=>b.extend(c),new maplibregl.LngLatBounds(coords[0],coords[0]));
     map.jumpTo({padding:ZERO,pitch:0,bearing:0});
     map.fitBounds(b,{padding:{top:40,left:40,right:40,bottom:80},duration:0});
     showRecenter('Start');
-    const s=j.trip.summary;
-    $('sum').textContent=s.length.toFixed(1)+' mi, '+Math.round(s.time/60)+' min (avoids under '+$('h').value+' ft + 0.1 m margin)';
-    const ol=$('steps');ol.innerHTML='';
-    for(const m of leg.maneuvers){const li=document.createElement('li');li.textContent=m.instruction;ol.appendChild(li)}
-  }catch(e){setErr('Request failed: '+e.message)}
+  }
+  const s=j.trip.summary;
+  $('sum').textContent=s.length.toFixed(1)+' mi, '+Math.round(s.time/60)+' min (avoids under '+$('h').value+' ft + 0.1 m margin)';
+  const ol=$('steps');ol.innerHTML='';
+  for(const m of leg.maneuvers){const li=document.createElement('li');li.textContent=m.instruction;ol.appendChild(li)}
+  return true;
 }
 $('go').onclick=route;
 $('dest').addEventListener('keydown',e=>{if(e.key==='Enter')route()});
+
+// ---- Voice directions ----
+let muted=localStorage.getItem('trMute')==='1';
+function drawMute(){$('mute').textContent=muted?'\u{1F507}':'\u{1F50A}';$('mute').setAttribute('aria-label',muted?'Unmute voice':'Mute voice')}
+drawMute();
+$('mute').onclick=()=>{muted=!muted;localStorage.setItem('trMute',muted?'1':'0');drawMute();if(muted)speechSynthesis.cancel();else say('Voice on.')};
+// Urgent lines (turn now) cut off a heads-up or "continue" line, but never another turn.
+let urgentTalking=0;
+function say(text,urgent){
+  if(muted||!text||!('speechSynthesis' in window))return;
+  if(urgent&&!urgentTalking)speechSynthesis.cancel();
+  const u=new SpeechSynthesisUtterance(text);u.lang='en-US';
+  if(urgent){urgentTalking++;u.onend=u.onerror=()=>{urgentTalking=Math.max(0,urgentTalking-1)}}
+  speechSynthesis.speak(u);
+}
+function distPhrase(m){
+  const mi=m/1609.34;
+  if(mi>=1.25)return 'In '+(Math.round(mi*2)/2)+' miles';
+  if(mi>=0.8)return 'In 1 mile';
+  if(mi>=0.4)return 'In half a mile';
+  if(mi>=0.2)return 'In a quarter mile';
+  return 'In '+Math.max(100,Math.round(m*3.28084/100)*100)+' feet';
+}
+function fmtDist(m){const mi=m/1609.34;return mi>=0.1?mi.toFixed(1)+' mi':Math.max(50,Math.round(m*3.28084/50)*50)+' ft'}
+
+// nav: the active route with distance along it (m) for every shape point and maneuver.
+let nav=null, navOn=false;
+function setNavRoute(coords,mans){
+  const cum=[0];
+  for(let i=1;i<coords.length;i++){
+    const a=coords[i-1],b=coords[i];
+    cum.push(cum[i-1]+Math.hypot((b[0]-a[0])*R*Math.cos(a[1]*D2R),(b[1]-a[1])*R));
+  }
+  nav={coords,cum,mans:mans.map(m=>({...m,d:cum[Math.min(m.begin_shape_index,cum.length-1)]})),
+       seg:0,along:0,off:0,lastReroute:nav?nav.lastReroute:0,early:new Set(),final:new Set([0]),post:new Set()};
+  if(navOn){say(nav.mans[0].verbal_pre_transition_instruction||nav.mans[0].instruction);navUpdate()}
+}
+function startNav(){
+  if(!nav)return;
+  navOn=true;
+  // Speaking inside the tap is what lets iPhone talk for the rest of the drive.
+  say(nav.mans[0].verbal_pre_transition_instruction||nav.mans[0].instruction,true);
+  navUpdate();
+}
+function stopNav(){navOn=false;nav=null;urgentTalking=0;$('banner').style.display='none';if('speechSynthesis' in window)speechSynthesis.cancel()}
+
+// Called on every GPS fix: find where we are on the route and speak what's coming.
+function navUpdate(){
+  if(!nav||!navOn||!fix)return;
+  const c=nav.coords, cosl=Math.cos(fix.lat*D2R);
+  let best=1e9,bi=nav.seg,bt=0;
+  for(let i=Math.max(0,nav.seg-3);i<Math.min(c.length-1,nav.seg+300);i++){
+    const ax=(c[i][0]-fix.lon)*R*cosl, ay=(c[i][1]-fix.lat)*R;
+    const bx=(c[i+1][0]-fix.lon)*R*cosl, by=(c[i+1][1]-fix.lat)*R;
+    const dx=bx-ax, dy=by-ay, L2=dx*dx+dy*dy;
+    const t=L2?Math.max(0,Math.min(1,-(ax*dx+ay*dy)/L2)):0;
+    const dist=Math.hypot(ax+dx*t,ay+dy*t);
+    if(dist<best){best=dist;bi=i;bt=t}
+  }
+  // Off the route for 3 fixes in a row: plan a new one (at most every 20 s).
+  if(best>60){
+    nav.off++;
+    if(nav.off>=3)$('banner').textContent='Rerouting\u2026';
+    if(nav.off>=3&&!rerouting&&Date.now()-nav.lastReroute>20000){
+      nav.lastReroute=Date.now();rerouting=true;
+      say('Rerouting.',true);
+      routeTo(true).finally(()=>{rerouting=false});
+    }
+    return;
+  }
+  nav.off=0;nav.seg=bi;
+  nav.along=nav.cum[bi]+(nav.cum[bi+1]-nav.cum[bi])*bt;
+  const along=nav.along, mans=nav.mans;
+  let k=mans.findIndex(m=>m.d>along+5);
+  if(k<0)k=mans.length-1;
+  const m=mans[k], dk=Math.max(0,m.d-along), spd=Math.max(fix.spd,5);
+  const earlyAt=Math.max(300,Math.min(3200,spd*45)), finalAt=Math.max(50,Math.min(400,spd*8));
+  $('banner').style.display='block';
+  $('banner').textContent=fmtDist(dk)+'  \u00b7  '+m.instruction;
+  // "Continue for 3 miles" once we're on the new road, if the next turn is far.
+  const prev=k-1;
+  if(prev>0&&!nav.post.has(prev)&&along>mans[prev].d+30&&dk>earlyAt*1.5){
+    nav.post.add(prev);say(mans[prev].verbal_post_transition_instruction);
+  }
+  if(!nav.final.has(k)&&dk<=finalAt){
+    nav.final.add(k);nav.early.add(k);
+    say(m.verbal_pre_transition_instruction||m.instruction,true);
+    if(k===mans.length-1)setTimeout(stopNav,8000); // arrived
+  }else if(!nav.early.has(k)&&dk<=earlyAt&&dk>finalAt*1.5){
+    nav.early.add(k);
+    const a=m.verbal_transition_alert_instruction||m.instruction;
+    say(distPhrase(dk)+', '+a.charAt(0).toLowerCase()+a.slice(1));
+  }
+}
 </script>
 </body>
 </html>
