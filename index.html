@@ -45,6 +45,9 @@ label.hl{flex:1.5}
 .chips:empty{display:none}
 .chip{display:flex;align-items:center;gap:6px;white-space:nowrap;background:#0d1217;color:var(--ink);border:1px solid var(--line);border-radius:18px;padding:6px 6px 6px 12px;font-size:14px;font-weight:600}
 .chip .x{color:var(--mute);padding:0 6px;font-weight:400}
+#compass{position:absolute;top:64px;right:10px;width:46px;height:46px;padding:0;font-size:22px;background:#182027f0;border:1px solid var(--line);z-index:2}
+#compass.on{border:2px solid var(--accent);box-shadow:0 0 10px #ffb40080}
+#compass.off{opacity:.45;filter:grayscale(1)}
 .arrow{width:40px;height:40px;filter:drop-shadow(0 1px 3px #0009)}
 </style>
 </head>
@@ -70,6 +73,7 @@ label.hl{flex:1.5}
     <div id="map"></div>
     <div id="banner"></div>
     <button id="mute" aria-label="Mute voice"></button>
+    <button id="compass" aria-pressed="true"></button>
     <button id="recenter">Re-center</button>
   </div>
   <div id="info">
@@ -164,6 +168,8 @@ function tick(now){
     const a=jump>150?1:1-Math.exp(-dt/EASE);
     pos[0]+=(tLon-pos[0])*a; pos[1]+=(tLat-pos[1])*a;
   }
+  // Stopped or below ~5 mph, GPS can't tell which way we face: use the compass.
+  if(compassAt&&now-compassAt<2000&&fix.spd<2.2)hdgT=compassHdg;
   const dh=((hdgT-hdg+540)%360)-180;
   hdg=(hdg+dh*(1-Math.exp(-dt/0.4))+360)%360;
   // Zoom out a little at highway speed.
@@ -254,10 +260,64 @@ function loadSigns(){
 setInterval(loadSigns,2000);
 map.on('moveend',loadSigns);
 
+// ---- Compass ----
+// iPhone asks permission, and only from a tap; Android needs none.
+let compassHdg=0, compassAt=0, compassAsked=false, compassGranted=false, compassListening=false;
+let compassOn=localStorage.getItem('trCompass')!=='0';
+function drawCompass(){
+  $('compass').textContent='\u{1F9ED}';$('compass').className=compassOn?'on':'off';
+  $('compass').setAttribute('aria-pressed',compassOn);$('compass').setAttribute('aria-label',compassOn?'Compass on':'Compass off');
+  $('compass').title=compassOn?'Compass on (used when stopped or slow)':'Compass off';
+}
+drawCompass();
+$('compass').onclick=e=>{
+  e.stopPropagation();
+  compassOn=!compassOn;localStorage.setItem('trCompass',compassOn?'1':'0');drawCompass();
+  if(compassOn)enableCompass();
+  else{removeEventListener('deviceorientation',onOrient);removeEventListener('deviceorientationabsolute',onOrient);compassListening=false;compassAt=0}
+};
+function listenCompass(type){if(!compassListening){addEventListener(type,onOrient);compassListening=true}}
+function enableCompass(){
+  if(!compassOn||compassListening)return;
+  if(compassGranted){listenCompass(compassType());return}
+  const DOE=window.DeviceOrientationEvent;
+  if(!DOE)return;
+  if(typeof DOE.requestPermission==='function'){
+    DOE.requestPermission().then(p=>{compassAsked=true;if(p==='granted'){compassGranted=true;listenCompass(compassType())}}).catch(()=>{});
+  }else{
+    compassAsked=compassGranted=true;
+    listenCompass(compassType());
+  }
+}
+function compassType(){return 'ondeviceorientationabsolute' in window?'deviceorientationabsolute':'deviceorientation'}
+document.addEventListener('click',enableCompass);
+// Direction the phone faces: where the back camera points when it stands up in a mount,
+// where its top edge points when it lies flat. Degrees clockwise from north.
+function headingFromEuler(a,b,g){
+  a*=D2R;b*=D2R;g*=D2R;
+  const cA=Math.cos(a),sA=Math.sin(a),cB=Math.cos(b),sB=Math.sin(b),cG=Math.cos(g),sG=Math.sin(g);
+  const backE=-(cA*sG+cG*sA*sB), backN=-(sA*sG-cA*cG*sB); // -z axis, east/north parts
+  const topE=-cB*sA, topN=cA*cB;                            // +y axis
+  if(Math.hypot(backE,backN)>Math.hypot(topE,topN))return (Math.atan2(backE,backN)/D2R+360)%360;
+  return (Math.atan2(topE,topN)/D2R-((screen.orientation&&screen.orientation.angle)||0)+720)%360;
+}
+function onOrient(e){
+  let h=null;
+  if(e.webkitCompassHeading!=null&&e.webkitCompassHeading>=0){ // iPhone
+    if(e.webkitCompassAccuracy!=null&&(e.webkitCompassAccuracy<0||e.webkitCompassAccuracy>30))return;
+    h=e.webkitCompassHeading;
+  }else if(e.absolute&&e.alpha!=null)h=headingFromEuler(e.alpha,e.beta,e.gamma);
+  if(h==null)return;
+  // steady the needle
+  compassHdg=compassAt?(compassHdg+((((h-compassHdg+540)%360)-180)*0.25)+360)%360:h;
+  compassAt=performance.now();
+}
+
 // ---- Keep the screen on while navigating ----
 let wake=null, wantWake=false;
 async function keepAwake(){
   wantWake=true;
+  enableCompass();
   try{if('wakeLock' in navigator&&!wake){wake=await navigator.wakeLock.request('screen');wake.addEventListener('release',()=>{wake=null})}}catch(e){}
 }
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&wantWake)keepAwake()});
