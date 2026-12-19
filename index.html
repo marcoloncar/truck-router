@@ -66,6 +66,13 @@ body.closed .warn{display:none}
 #recbox audio{width:100%;height:44px;margin-bottom:6px}
 #recbox[hidden]{display:none}
 #show{position:absolute;left:10px;bottom:16px;display:none;z-index:2;background:#182027f0;color:var(--ink);border:1px solid var(--line);box-shadow:0 2px 10px #0008}
+#markbtn{position:absolute;right:10px;bottom:40px;z-index:2;background:#182027f0;color:var(--ink);border:1px solid var(--line);box-shadow:0 2px 10px #0008;font-size:17px;padding:12px 14px}
+#markdlg{position:fixed;inset:0;background:#000a;z-index:30;display:flex;align-items:center;justify-content:center;padding:16px}
+#markdlg[hidden]{display:none}
+#markdlg .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px;width:100%;max-width:380px;display:flex;flex-direction:column;gap:10px}
+#markdlg h3{margin:0;font-size:21px}
+#markdlg p{margin:0;color:var(--mute);font-size:14px}
+#markdlg label{font-size:15px}
 .arrow{width:40px;height:40px;filter:drop-shadow(0 1px 3px #0009)}
 </style>
 </head>
@@ -104,6 +111,7 @@ body.closed .warn{display:none}
     <button id="compass" aria-pressed="true"></button>
     <button id="recenter">Re-center</button>
     <button id="show">&#9776; Menu</button>
+    <button id="markbtn">&#65291; Bridge</button>
   </div>
   <div id="info">
     <div id="sum">Waiting for GPS...</div>
@@ -113,6 +121,18 @@ body.closed .warn{display:none}
   </div>
 </div>
 <div id="flash"></div>
+<div id="markdlg" hidden>
+  <div class="card">
+    <h3>Mark a low bridge here</h3>
+    <p id="markwhere">At your current position.</p>
+    <label>Height on the sign
+      <span class="pair"><input id="mft" type="number" min="5" max="20" inputmode="numeric" aria-label="Bridge height feet"><span>ft</span><input id="min" type="number" min="0" max="11" inputmode="numeric" aria-label="Bridge height inches"><span>in</span></span>
+    </label>
+    <button id="marksave" class="big">Save bridge</button>
+    <button id="markunk" class="ghost">I don&rsquo;t know the height</button>
+    <button id="markcancel" class="ghost">Cancel</button>
+  </div>
+</div>
 <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
 <script>
 const $=id=>document.getElementById(id);
@@ -284,6 +304,7 @@ let hIndex=null;
 fetch('heights/index.json').then(r=>r.json()).then(j=>{
   hIndex=new Set(j.tiles);$('hdate').textContent=' Height data from '+j.date+'.';loadSigns();
 }).catch(()=>{});
+function drawSigns(){if(map.getSource('clear'))map.getSource('clear').setData({type:'FeatureCollection',features:[...signs.values()]})}
 function loadSquares(lon,lat){
   const la=Math.floor(lat), lo=Math.floor(lon);
   for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){
@@ -293,7 +314,7 @@ function loadSquares(lon,lat){
     fetch('heights/'+k+'.json').then(r=>{if(!r.ok)throw 0;return r.json()}).then(rows=>{
       for(const [x,y,m,id] of rows)signs.set(id,{type:'Feature',properties:{id,m,label:ftLabel(m)},geometry:{type:'Point',coordinates:[x,y]}});
       sq.set(k,'ok');
-      map.getSource('clear').setData({type:'FeatureCollection',features:[...signs.values()]});
+      drawSigns();
     }).catch(()=>sq.set(k,Date.now()+30000));
   }
 }
@@ -409,6 +430,7 @@ async function routeTo(reroute){
   const ft=1/0.3048;
   const body={
     locations:[{lat:fix.lat,lon:fix.lon,...(reroute&&fix.spd>1?{heading:Math.round(hdgT),heading_tolerance:45}:{})},{lat:dest[0],lon:dest[1]}],
+    ...(myLowSpots().length?{exclude_locations:myLowSpots()}:{}), // your own red marks
     costing:'truck',
     costing_options:{truck:{
       height:+(truckM()+MARGIN).toFixed(3),
@@ -545,7 +567,11 @@ function bridgeAhead(c,reach){
   const h=hdgT*D2R, fwd=x*Math.sin(h)+y*Math.cos(h), side=Math.abs(x*Math.cos(h)-y*Math.sin(h));
   return fwd>10&&side<25;
 }
-function spokenHeight(label){const m=label.match(/(\d+)'(\d+)/);return m[1]+' foot '+(m[2]==='0'?'':m[2])}
+function spokenHeight(label){
+  const m=label.match(/(\d+)'(\d+)/);
+  if(!m)return 'height unknown';
+  return m[2]==='0'?m[1]+' feet':m[1]+' foot '+m[2];
+}
 function bridgeWarn(){
   if(!fix||fix.spd<2)return;
   const reach=Math.max(150,fix.spd*30), now=Date.now();
@@ -563,7 +589,8 @@ function bridgeWarn(){
   const el=$('flash');el.className='';void el.offsetWidth;el.className=hit.lv; // restart animation
   if(navigator.vibrate)navigator.vibrate(hit.lv==='red'?[400,150,400,150,400]:[250]);
   const h=spokenHeight(hit.f.properties.label);
-  say(hit.lv==='red'?'Warning! Low bridge ahead. '+h+'. Too low for your truck.':'Caution. Low clearance ahead, '+h+'. Go slow.',true);
+  say(h==='height unknown'?'Warning! You marked a low bridge ahead. Check the sign.':
+      hit.lv==='red'?'Warning! Low bridge ahead. '+h+'. Too low for your truck.':'Caution. Low clearance ahead, '+h+'. Go slow.',true);
 }
 
 // ---- Voice directions ----
@@ -811,6 +838,45 @@ $('recsend').onclick=async()=>{
   }
 };
 $('recdel').onclick=()=>{if(confirm('Delete this recording?')){showNote(null);noteClear();recLabel()}};
+
+// ---- Your own low-bridge marks ----
+// For bridges the map is missing. Saved on this phone. They show as signs, trigger the alarm,
+// and red ones (too low, or height unknown) are avoided by the route.
+let marks=[];
+try{marks=JSON.parse(localStorage.getItem('trMarks'))||[]}catch(e){}
+function markFeature(k){
+  const m=k.m||0; // unknown height counts as too low
+  return {type:'Feature',properties:{id:k.id,m,mine:1,label:(k.m?ftLabel(k.m):'Low')+' (yours)'},geometry:{type:'Point',coordinates:[k.lon,k.lat]}};
+}
+function saveMarks(){try{localStorage.setItem('trMarks',JSON.stringify(marks))}catch(e){}}
+for(const k of marks)signs.set(k.id,markFeature(k));
+map.on('load',drawSigns);
+function myLowSpots(){return marks.filter(k=>signLevel(k.m||0)==='red').map(k=>({lat:k.lat,lon:k.lon}))}
+$('markbtn').onclick=()=>{
+  $('mft').value='';$('min').value='';
+  $('markwhere').textContent=fix?'At your current position.':'No GPS yet: at the middle of the map.';
+  $('markdlg').hidden=false;
+};
+function addMark(m){
+  const at=fix?[fix.lon,fix.lat]:[map.getCenter().lng,map.getCenter().lat];
+  const k={id:'mine'+Date.now(),lon:+at[0].toFixed(6),lat:+at[1].toFixed(6),m:m||null};
+  marks.push(k);saveMarks();signs.set(k.id,markFeature(k));drawSigns();
+  $('markdlg').hidden=true;
+}
+$('marksave').onclick=()=>{
+  const ft=+$('mft').value||0,inch=+$('min').value||0;
+  if(!ft){$('mft').focus();return}
+  addMark((ft*12+inch)*0.0254);
+};
+$('markunk').onclick=()=>addMark(null);
+$('markcancel').onclick=()=>{$('markdlg').hidden=true};
+// Tap one of your own signs to remove it.
+for(const layer of ['clear','clear-dot'])map.on('click',layer,e=>{
+  const f=e.features&&e.features.find(f=>f.properties.mine);
+  if(!f)return;
+  if(!confirm('Remove your bridge mark "'+f.properties.label.replace(' (yours)','')+'"?'))return;
+  marks=marks.filter(k=>k.id!==f.properties.id);saveMarks();signs.delete(f.properties.id);drawSigns();
+});
 </script>
 </body>
 </html>
