@@ -207,7 +207,7 @@ const OVERPASS=['https://overpass-api.de/api/interpreter','https://overpass.priv
 let opFirst=0;
 async function overpass(q){
   for(let k=0;k<OVERPASS.length;k++){
-    const i=(opFirst+k)%OVERPASS.length, ac=new AbortController(), to=setTimeout(()=>ac.abort(),45000);
+    const i=(opFirst+k)%OVERPASS.length, ac=new AbortController(), to=setTimeout(()=>ac.abort(),60000);
     try{
       const r=await fetch(OVERPASS[i],{method:'POST',body:'data='+encodeURIComponent(q),headers:{'Content-Type':'application/x-www-form-urlencoded'},signal:ac.signal});
       const j=r.ok?await r.json():null;
