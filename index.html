@@ -73,6 +73,7 @@ body.closed .warn{display:none}
 #markdlg h3{margin:0;font-size:21px}
 #markdlg p{margin:0;color:var(--mute);font-size:14px}
 #markdlg label{font-size:15px}
+#endbtn{position:absolute;left:10px;bottom:72px;display:none;z-index:2;background:var(--bad);color:#fff;box-shadow:0 2px 10px #0008;font-size:17px;padding:12px 14px}
 .arrow{width:40px;height:40px;filter:drop-shadow(0 1px 3px #0009)}
 </style>
 </head>
@@ -90,7 +91,7 @@ body.closed .warn{display:none}
         <ul id="sugg" role="listbox"></ul>
       </div>
       <button id="star" title="Save as favorite" aria-label="Save as favorite">&#9734;</button>
-      <button id="go">Route</button>
+      <button id="go">Go</button>
     </div>
     <div id="favs" class="chips"></div>
     <div class="voice"><label for="voice">Voice</label><select id="voice"></select><button id="vtest">Test</button></div>
@@ -112,6 +113,7 @@ body.closed .warn{display:none}
     <button id="recenter">Re-center</button>
     <button id="show">&#9776; Menu</button>
     <button id="markbtn">&#65291; Bridge</button>
+    <button id="endbtn">&#10005; End route</button>
   </div>
   <div id="info">
     <div id="sum">Waiting for GPS...</div>
@@ -443,6 +445,7 @@ async function routeTo(reroute){
   if(!reroute)$('sum').textContent='Routing...';
   const r=await fetch('https://valhalla1.openstreetmap.de/route?json='+encodeURIComponent(JSON.stringify(body)));
   const j=await r.json();
+  if(!dest)return false; // route was ended while this was on its way
   if(!r.ok||!j.trip){if(!reroute){setErr(j.error||'No truck route found.');$('sum').textContent=''}return false}
   const leg=j.trip.legs[0];
   const coords=decode(leg.shape).map(p=>[p[1],p[0]]);
@@ -451,14 +454,12 @@ async function routeTo(reroute){
   if(destMarker)destMarker.remove();
   destMarker=new maplibregl.Marker({color:'#ff5a4f'}).setLngLat([dest[1],dest[0]]).addTo(map);
   routed=true;
+  $('endbtn').style.display='block';
   setNavRoute(coords,leg.maneuvers);
   if(!reroute){
-    // Show the whole route north-up, then "Start" switches to the driving view.
-    follow=false;
-    const b=coords.reduce((b,c)=>b.extend(c),new maplibregl.LngLatBounds(coords[0],coords[0]));
-    map.jumpTo({padding:ZERO,pitch:0,bearing:0});
-    map.fitBounds(b,{padding:{top:40,left:40,right:40,bottom:80},duration:0});
-    showRecenter('Start');
+    // One tap does it all: straight into the driving view, directions start, menu tucks away.
+    follow=true;$('recenter').style.display='none';
+    setMenu(false);startNav();
   }
   const s=j.trip.summary;
   $('sum').textContent=s.length.toFixed(1)+' mi, '+Math.round(s.time/60)+' min (avoids under '+truckLabel()+' + 1 in)';
@@ -747,6 +748,7 @@ function prepare(text){if(voiceReady&&!muted&&text)synth(text,1)}
 // iPhone only lets a page play sound after a tap: play a silent clip on the first one.
 function unlockAudio(){
   if(unlocked)return;
+  try{if('speechSynthesis' in window){const u=new SpeechSynthesisUtterance(' ');u.volume=0;speechSynthesis.speak(u)}}catch(e){}
   player.src='data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=';
   player.play().then(()=>{unlocked=true}).catch(()=>{});
 }
@@ -866,7 +868,7 @@ function navUpdate(){
   if(!nav.final.has(k)&&dk<=finalAt){
     nav.final.add(k);nav.early.add(k);
     say(m.verbal_pre_transition_instruction||m.instruction,true);
-    if(k===mans.length-1)setTimeout(stopNav,8000); // arrived
+    if(k===mans.length-1)setTimeout(()=>endRoute(true),8000); // arrived
   }else if(!nav.early.has(k)&&dk<=earlyAt&&dk>finalAt*1.5){
     nav.early.add(k);
     say(alertText(m,dk));
@@ -959,6 +961,22 @@ for(const layer of ['clear','clear-dot'])map.on('click',layer,e=>{
   if(!confirm('Remove your bridge mark "'+f.properties.label.replace(' (yours)','')+'"?'))return;
   marks=marks.filter(k=>k.id!==f.properties.id);saveMarks();signs.delete(f.properties.id);drawSigns();
 });
+
+// ---- End route ----
+// Stops directions and clears the route from the map; the map keeps following you.
+function endRoute(quiet){
+  if(!routed)return;
+  if(!quiet&&!confirm('End the route?'))return;
+  stopNav();routed=false;dest=null;destText='';
+  if(map.getSource('route'))map.getSource('route').setData({type:'FeatureCollection',features:[]});
+  if(destMarker){destMarker.remove();destMarker=null}
+  $('steps').innerHTML='';$('err').textContent='';
+  $('sum').textContent=fix?'GPS locked. Enter a destination.':'Waiting for GPS...';
+  $('star').style.display='none';$('endbtn').style.display='none';
+  if($('recenter').textContent==='Start')$('recenter').style.display='none';
+  if(fix){follow=true;$('recenter').style.display='none'}
+}
+$('endbtn').onclick=()=>endRoute(false);
 </script>
 </body>
 </html>
