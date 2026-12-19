@@ -54,6 +54,8 @@ select{flex:1;background:#0d1217;color:var(--ink);border:1px solid var(--line);b
 #vtest{background:#0d1217;color:var(--ink);border:1px solid var(--line);padding:9px 14px}
 #vstat{font-size:13px;color:var(--mute);margin-top:4px}
 #vstat:empty{display:none}
+#vstat.ok{color:#5fd38a}
+#vstat.bad{color:var(--bad)}
 .arrow{width:40px;height:40px;filter:drop-shadow(0 1px 3px #0009)}
 </style>
 </head>
@@ -550,25 +552,26 @@ let voiceSel=localStorage.getItem('trVoice')||'kristin';
 if(!VOICES.some(v=>v[0]===voiceSel))voiceSel='kristin';
 let voiceReady=null, ttsW=null, ttsSeq=0, queue=[], playing=null, unlocked=false;
 const ttsWait=new Map(), player=new Audio();
-function voiceStatus(t){$('vstat').textContent=t||''}
+function voiceStatus(t,cls){$('vstat').textContent=t||'';$('vstat').className=cls||''}
+const vname=v=>(VOICES.find(x=>x[0]===v)||[,v])[1].replace(/ \(.*/,'');
 $('voice').innerHTML=VOICES.map(([k,n])=>'<option value="'+k+'">'+n+'</option>').join('');
 $('voice').value=voiceSel;
 function loadVoice(v){
   voiceReady=null;
-  if(v==='phone'){voiceStatus('');return}
+  if(v==='phone'){voiceStatus('Using the phone\u2019s own voice.');return}
   try{
-    if(!ttsW){ttsW=new Worker('tts/worker.js');ttsW.onmessage=onTts;ttsW.onerror=()=>voiceStatus('Natural voice not available on this phone. Using phone voice.')}
-    voiceStatus('Loading voice\u2026');
+    if(!ttsW){ttsW=new Worker('tts/worker.js');ttsW.onmessage=onTts;ttsW.onerror=e=>voiceStatus('Natural voice can\u2019t start on this phone ('+(e.message||'worker error')+'). Using phone voice.','bad')}
+    voiceStatus(vname(v)+': starting\u2026');
     ttsW.postMessage({type:'load',voice:v});
-  }catch(e){voiceStatus('Natural voice not available on this phone. Using phone voice.')}
+  }catch(e){voiceStatus('Natural voice can\u2019t start on this phone ('+e.message+'). Using phone voice.','bad')}
 }
 function onTts({data:m}){
-  if(m.type==='progress'&&m.voice===voiceSel)voiceStatus('Loading natural voice (one time only): '+Math.round(m.loaded/1e6)+' of '+Math.round((m.total||63.5e6)/1e6)+' MB. Phone voice speaks until then.');
-  else if(m.type==='ready'&&m.voice===voiceSel){voiceReady=m.voice;voiceStatus('')}
+  if(m.type==='progress'&&m.voice===voiceSel)voiceStatus(vname(m.voice)+': downloading (one time only) '+Math.round(m.loaded/1e6)+' of '+Math.round((m.total||63.5e6)/1e6)+' MB. Robot phone voice speaks until it\u2019s ready.');
+  else if(m.type==='ready'&&m.voice===voiceSel){voiceReady=m.voice;voiceStatus('\u2713 '+vname(m.voice)+' is ready.','ok')}
   else if(m.type==='audio'){const w=ttsWait.get(m.id);ttsWait.delete(m.id);if(w)w.resolve(new Blob([m.wav],{type:'audio/wav'}))}
   else if(m.type==='error'){
     if(m.id!=null){const w=ttsWait.get(m.id);ttsWait.delete(m.id);if(w)w.reject(new Error(m.message))}
-    else if(m.voice===voiceSel)voiceStatus('Could not load that voice ('+m.message+'). Using phone voice.');
+    else if(m.voice===voiceSel)voiceStatus('Couldn\u2019t load '+vname(m.voice)+' ('+m.message+'). Using phone voice.','bad');
   }
 }
 $('voice').onchange=()=>{
@@ -576,7 +579,13 @@ $('voice').onchange=()=>{
   if(old!=='phone'&&ttsW)ttsW.postMessage({type:'remove',voice:old}); // keep only one voice on the phone
   hush();loadVoice(voiceSel);
 };
-$('vtest').onclick=()=>{unlockAudio();say('In half a mile, turn right onto Lake Avenue.',true)};
+$('vtest').onclick=()=>{
+  unlockAudio();
+  const line='In half a mile, turn right onto Lake Avenue.';
+  if(voiceSel==='phone'){phoneSay(line,true);return}
+  if(!voiceReady){$('vstat').classList.add('bad');return} // status already says how far the download is
+  say(line,true);
+};
 loadVoice(voiceSel); // starts the one-time download in the background on first visit
 const made=new Map(); // text -> Promise<Blob>, for lines prepared ahead of time
 function synth(text){
@@ -608,13 +617,14 @@ async function pump(){
   if(playing||!queue.length)return;
   const item=playing=queue.shift();
   let blob;
-  try{blob=await item.audio}catch(e){if(playing===item)playing=null;phoneSay(item.text,item.urgent);pump();return}
+  try{blob=await item.audio}catch(e){voiceStatus('Natural voice failed ('+e.message+'). Using phone voice for that line.','bad');if(playing===item)playing=null;phoneSay(item.text,item.urgent);pump();return}
   if(playing!==item)return; // cut off while it was being made
   const u=URL.createObjectURL(blob);
   const done=()=>{URL.revokeObjectURL(u);if(playing===item){playing=null;pump()}};
   player.onended=player.onerror=done;
   player.src=u;
-  player.play().catch(()=>{done();phoneSay(item.text,item.urgent)});
+  player.play().then(()=>{if(/can.t play/.test($('vstat').textContent))voiceStatus('\u2713 '+vname(voiceReady)+' is ready.','ok')})
+    .catch(e=>{voiceStatus('The phone blocked the natural voice ('+e.name+'). Tap Test once, then it should play.','bad');done();phoneSay(item.text,item.urgent)});
 }
 // Urgent lines (turn now) cut off a heads-up or "continue" line, but never another turn.
 let urgentTalking=0;
