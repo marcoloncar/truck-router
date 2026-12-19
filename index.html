@@ -416,6 +416,7 @@ async function route(){
     if(picked&&picked.text===q)dest=[picked.lat,picked.lon];
     else{
       const g=await (await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=us&q='+encodeURIComponent(q))).json();
+      if(!g.length&&pickFallback)g.push({lat:pickFallback.lat,lon:pickFallback.lon}); // house unknown: use the street
       if(!g.length){setErr('Destination not found.');$('sum').textContent='';return}
       dest=[+g[0].lat,+g[0].lon];
     }
@@ -489,7 +490,18 @@ function drawSug(){
   ul.style.display=sugItems.length?'block':'none';
   $('dest').setAttribute('aria-expanded',sugItems.length?'true':'false');
 }
-function pick(it){$('dest').value=it.text;picked=it;hideSug();$('dest').blur();route()}
+// The suggestion service only knows house numbers someone added to OpenStreetMap one by one.
+// So: the first line is always exactly what was typed (looked up with the full address search,
+// which estimates house numbers along a street), and picking a street keeps the typed number.
+let sugQuery='', pickFallback=null;
+function pick(it){
+  hideSug();$('dest').blur();pickFallback=null;
+  const num=(sugQuery.match(/^\s*(\d+[A-Za-z]?)\s+\S/)||[])[1];
+  if(it.exact){$('dest').value=it.text;picked=null}
+  else if(num&&it.street){$('dest').value=num+' '+it.text;picked=null;pickFallback=it} // the house, not mid-street
+  else{$('dest').value=it.text;picked=it}
+  route();
+}
 async function suggest(q){
   const seq=++sugSeq;
   let url='https://photon.komoot.io/api/?limit=10&lang=en&q='+encodeURIComponent(q);
@@ -499,10 +511,13 @@ async function suggest(q){
     const j=await (await fetch(url)).json();
     if(seq!==sugSeq||document.activeElement!==$('dest'))return;
     const seen=new Set();
+    sugQuery=q;
     sugItems=j.features.filter(f=>f.properties.countrycode==='US').map(f=>{
-      const t=placeText(f.properties);
-      return {...t,text:[t.first,t.rest].filter(Boolean).join(', '),lat:f.geometry.coordinates[1],lon:f.geometry.coordinates[0]};
-    }).filter(it=>it.first&&!seen.has(it.text)&&seen.add(it.text)).slice(0,5);
+      const t=placeText(f.properties), p=f.properties;
+      return {...t,text:[t.first,t.rest].filter(Boolean).join(', '),lat:f.geometry.coordinates[1],lon:f.geometry.coordinates[0],
+              street:!p.housenumber&&p.osm_key==='highway'};
+    }).filter(it=>it.first&&!seen.has(it.text)&&seen.add(it.text)).slice(0,4);
+    sugItems.unshift({first:q,rest:'Use this exact address',text:q,exact:true});
     sugOn=-1;drawSug();
   }catch(e){}
 }
