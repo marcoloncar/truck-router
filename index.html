@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Low Bridge Router</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+:root{--bg:#10151a;--card:#182027;--ink:#eef2f5;--mute:#8fa0ad;--accent:#ffb400;--bad:#ff5a4f;--line:#2a3640}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,sans-serif}
+#app{display:flex;flex-direction:column;height:100%}
+#bar{background:var(--card);padding:10px 12px;display:flex;flex-direction:column;gap:8px;border-bottom:1px solid var(--line)}
+.row{display:flex;gap:8px}
+input{flex:1;min-width:0;background:#0d1217;color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:10px;font:inherit}
+input:focus,button:focus-visible{outline:2px solid var(--accent)}
+button{background:var(--accent);color:#111;border:0;border-radius:8px;padding:10px 14px;font:inherit;font-weight:700;cursor:pointer}
+label{font-size:13px;color:var(--mute);display:flex;flex-direction:column;gap:3px;flex:1}
+#map{flex:1;min-height:200px}
+#info{background:var(--card);padding:10px 12px;border-top:1px solid var(--line);max-height:32%;overflow:auto}
+#sum{font-weight:700}
+#err{color:var(--bad)}
+ol{margin:6px 0 0;padding-left:22px;color:var(--mute);font-size:14px}
+.warn{font-size:12px;color:var(--mute);margin-top:6px}
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="bar">
+    <div class="row">
+      <label>Truck height (ft)<input id="h" type="number" step="0.1" value="13.5" inputmode="decimal"></label>
+      <label>Width (ft)<input id="w" type="number" step="0.1" value="8.5" inputmode="decimal"></label>
+      <label>Weight (tons)<input id="t" type="number" step="0.5" value="40" inputmode="decimal"></label>
+    </div>
+    <div class="row">
+      <input id="dest" type="search" placeholder="Destination address" autocomplete="off">
+      <button id="go">Route</button>
+    </div>
+  </div>
+  <div id="map"></div>
+  <div id="info">
+    <div id="sum">Waiting for GPS...</div>
+    <div id="err"></div>
+    <ol id="steps"></ol>
+    <div class="warn">Routing uses OpenStreetMap clearance tags. Missing data is not flagged, so watch posted clearance signs.</div>
+  </div>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const map=L.map('map').setView([39.5,-98.35],4);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; OpenStreetMap'}).addTo(map);
+let me=null,meMarker=null,line=null,destMarker=null,followed=false;
+function setErr(m){$('err').textContent=m||''}
+if(!navigator.geolocation){setErr('This browser has no GPS support.')}
+else navigator.geolocation.watchPosition(p=>{
+  me=[p.coords.latitude,p.coords.longitude];
+  if(!meMarker)meMarker=L.circleMarker(me,{radius:8,color:'#fff',weight:2,fillColor:'#2d8cff',fillOpacity:1}).addTo(map);
+  else meMarker.setLatLng(me);
+  if(!followed){map.setView(me,13);followed=true}
+  if(!line)$('sum').textContent='GPS locked. Enter a destination.';
+},e=>setErr('GPS error: '+e.message+'. Allow location access.'),{enableHighAccuracy:true,maximumAge:3000});
+function decode(str,prec=6){
+  let i=0,lat=0,lng=0,out=[],f=Math.pow(10,prec);
+  while(i<str.length){
+    for(const k of [0,1]){
+      let s=0,r=0,b;
+      do{b=str.charCodeAt(i++)-63;r|=(b&31)<<s;s+=5}while(b>=32);
+      const d=(r&1)?~(r>>1):(r>>1);
+      if(k===0)lat+=d;else lng+=d;
+    }
+    out.push([lat/f,lng/f]);
+  }
+  return out;
+}
+async function route(){
+  setErr('');
+  if(!me){setErr('No GPS fix yet.');return}
+  const q=$('dest').value.trim();
+  if(!q){setErr('Enter a destination.');return}
+  $('sum').textContent='Finding destination...';
+  try{
+    const g=await (await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=us&q='+encodeURIComponent(q))).json();
+    if(!g.length){setErr('Destination not found.');$('sum').textContent='';return}
+    const d=[+g[0].lat,+g[0].lon];
+    const ft=3.28084;
+    const body={
+      locations:[{lat:me[0],lon:me[1]},{lat:d[0],lon:d[1]}],
+      costing:'truck',
+      costing_options:{truck:{
+        height:+(($('h').value/ft)+0.1).toFixed(2),
+        width:+(($('w').value/ft)).toFixed(2),
+        weight:+(($('t').value*0.907)).toFixed(1)
+      }},
+      directions_options:{units:'miles'}
+    };
+    $('sum').textContent='Routing...';
+    const r=await fetch('https://valhalla1.openstreetmap.de/route?json='+encodeURIComponent(JSON.stringify(body)));
+    const j=await r.json();
+    if(!r.ok||!j.trip){setErr(j.error||'No truck route found.');$('sum').textContent='';return}
+    const leg=j.trip.legs[0],pts=decode(leg.shape);
+    if(line)map.removeLayer(line);
+    if(destMarker)map.removeLayer(destMarker);
+    line=L.polyline(pts,{color:'#ffb400',weight:6}).addTo(map);
+    destMarker=L.marker(d).addTo(map);
+    map.fitBounds(line.getBounds(),{padding:[30,30]});
+    const s=j.trip.summary;
+    $('sum').textContent=s.length.toFixed(1)+' mi, '+Math.round(s.time/60)+' min (avoids under '+$('h').value+' ft + 0.1 m margin)';
+    $('steps').innerHTML=leg.maneuvers.map(m=>'<li>'+m.instruction+'</li>').join('');
+  }catch(e){setErr('Request failed: '+e.message)}
+}
+$('go').onclick=route;
+$('dest').addEventListener('keydown',e=>{if(e.key==='Enter')route()});
+</script>
+</body>
+</html>
