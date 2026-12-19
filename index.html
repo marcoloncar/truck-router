@@ -52,7 +52,7 @@ ol{margin:6px 0 0;padding-left:22px;color:var(--mute);font-size:14px}
     <div id="sum">Waiting for GPS...</div>
     <div id="err"></div>
     <ol id="steps"></ol>
-    <div class="warn">Routing and the height signs on the map use OpenStreetMap clearance tags (red = lower than your truck). Bridges nobody has tagged show no sign, so watch posted clearance signs.</div>
+    <div class="warn">Routing and the height signs on the map use OpenStreetMap clearance tags (red = no go, orange = 1 to 6 inches to spare, go slow). Bridges nobody has tagged show no sign, so watch posted clearance signs.</div>
   </div>
 </div>
 <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
@@ -77,6 +77,7 @@ map.on('load',()=>{
   map.addLayer({id:'route-line',type:'line',source:'route',layout:{'line-cap':'round','line-join':'round'},paint:{'line-color':'#ffb400','line-width':8}});
   // Clearance signs: a rounded box that stretches around the height text.
   map.addImage('sign-low',signImg('#d92b20'),SIGN_OPTS);
+  map.addImage('sign-warn',signImg('#e8820c'),SIGN_OPTS);
   map.addImage('sign-ok',signImg('#5b6770'),SIGN_OPTS);
   map.addSource('clear',{type:'geojson',data:{type:'FeatureCollection',features:[]}});
   map.addLayer({id:'clear',type:'symbol',source:'clear',minzoom:12,layout:{
@@ -171,11 +172,15 @@ function signImg(fill){
   g.beginPath();g.roundRect(2,2,44,44,10);g.fill();g.stroke();
   return g.getImageData(0,0,48,48);
 }
-// Heights below truck height + the same 0.1 m margin the router uses are red.
+// Room to spare above the truck: under 1 in = red (no go, the router avoids it),
+// 1 to 6 in = orange (passable, go slow), more = grey.
+const IN=0.0254, MARGIN=1*IN, CAUTION=6*IN;
 function colorSigns(){
   if(!map.getLayer('clear'))return;
-  const lim=(+$('h').value||0)/3.28084+0.1;
-  map.setLayoutProperty('clear','icon-image',['case',['<',['get','m'],lim],'sign-low','sign-ok']);
+  const tm=(+$('h').value||0)*0.3048, e=0.001; // exact ft->m, 1 mm slack at the edges
+  map.setLayoutProperty('clear','icon-image',['case',
+    ['<',['get','m'],tm+MARGIN-e],'sign-low',
+    ['<=',['get','m'],tm+CAUTION+e],'sign-warn','sign-ok']);
 }
 $('h').addEventListener('input',colorSigns);
 // OSM writes heights as "4.1", "4.1 m", "13'6\"", "13 ft", ... Returns metres or null.
@@ -292,12 +297,12 @@ async function route(){
 // Plans a truck route from the current position to `dest`.
 // reroute=true keeps the driving view and voice going (used after leaving the route).
 async function routeTo(reroute){
-  const ft=3.28084;
+  const ft=1/0.3048;
   const body={
     locations:[{lat:fix.lat,lon:fix.lon,...(reroute&&fix.spd>1?{heading:Math.round(hdgT),heading_tolerance:45}:{})},{lat:dest[0],lon:dest[1]}],
     costing:'truck',
     costing_options:{truck:{
-      height:+(($('h').value/ft)+0.1).toFixed(2),
+      height:+(($('h').value/ft)+MARGIN).toFixed(3),
       width:+(($('w').value/ft)).toFixed(2),
       weight:+(($('t').value*0.907)).toFixed(1)
     }},
@@ -324,7 +329,7 @@ async function routeTo(reroute){
     showRecenter('Start');
   }
   const s=j.trip.summary;
-  $('sum').textContent=s.length.toFixed(1)+' mi, '+Math.round(s.time/60)+' min (avoids under '+$('h').value+' ft + 0.1 m margin)';
+  $('sum').textContent=s.length.toFixed(1)+' mi, '+Math.round(s.time/60)+' min (avoids under '+$('h').value+' ft + 1 in)';
   const ol=$('steps');ol.innerHTML='';
   for(const m of leg.maneuvers){const li=document.createElement('li');li.textContent=m.instruction;ol.appendChild(li)}
   return true;
