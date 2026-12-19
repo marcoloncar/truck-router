@@ -58,6 +58,7 @@ select{flex:1;background:#0d1217;color:var(--ink);border:1px solid var(--line);b
 #vstat.ok{color:#5fd38a}
 #vstat.bad{color:var(--bad)}
 #bar[hidden]{display:none}
+body.closed .warn{display:none}
 .big{flex:1;padding:14px;font-size:18px}
 #rec.on{background:var(--bad);color:#fff}
 .ghost{background:#0d1217;color:var(--ink);border:1px solid var(--line)}
@@ -227,6 +228,7 @@ $('recenter').onclick=()=>{if($('recenter').textContent==='Start'){startNav();se
 // Menu: hide it to give the map the whole screen; Start hides it too. Remembered on the phone.
 function setMenu(open){
   $('bar').hidden=!open;$('show').style.display=open?'none':'block';
+  document.body.classList.toggle('closed',!open); // the notice under the directions goes with the menu
   try{localStorage.setItem('trMenu',open?'1':'0')}catch(e){}
   setTimeout(()=>map.resize(),0);
 }
