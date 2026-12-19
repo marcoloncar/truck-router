@@ -2,9 +2,9 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <title>Low Bridge Router</title>
-<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
 <style>
 :root{--bg:#10151a;--card:#182027;--ink:#eef2f5;--mute:#8fa0ad;--accent:#ffb400;--bad:#ff5a4f;--line:#2a3640}
 *{box-sizing:border-box}
@@ -16,12 +16,15 @@ input{flex:1;min-width:0;background:#0d1217;color:var(--ink);border:1px solid va
 input:focus,button:focus-visible{outline:2px solid var(--accent)}
 button{background:var(--accent);color:#111;border:0;border-radius:8px;padding:10px 14px;font:inherit;font-weight:700;cursor:pointer}
 label{font-size:13px;color:var(--mute);display:flex;flex-direction:column;gap:3px;flex:1}
-#map{flex:1;min-height:200px}
+#mapwrap{flex:1;min-height:200px;position:relative}
+#map{position:absolute;inset:0}
+#recenter{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);display:none;box-shadow:0 2px 10px #0008;z-index:2}
 #info{background:var(--card);padding:10px 12px;border-top:1px solid var(--line);max-height:32%;overflow:auto}
 #sum{font-weight:700}
 #err{color:var(--bad)}
 ol{margin:6px 0 0;padding-left:22px;color:var(--mute);font-size:14px}
 .warn{font-size:12px;color:var(--mute);margin-top:6px}
+.arrow{width:40px;height:40px;filter:drop-shadow(0 1px 3px #0009)}
 </style>
 </head>
 <body>
@@ -37,7 +40,10 @@ ol{margin:6px 0 0;padding-left:22px;color:var(--mute);font-size:14px}
       <button id="go">Route</button>
     </div>
   </div>
-  <div id="map"></div>
+  <div id="mapwrap">
+    <div id="map"></div>
+    <button id="recenter">Re-center</button>
+  </div>
   <div id="info">
     <div id="sum">Waiting for GPS...</div>
     <div id="err"></div>
@@ -45,21 +51,112 @@ ol{margin:6px 0 0;padding-left:22px;color:var(--mute);font-size:14px}
     <div class="warn">Routing uses OpenStreetMap clearance tags. Missing data is not flagged, so watch posted clearance signs.</div>
   </div>
 </div>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
 <script>
 const $=id=>document.getElementById(id);
-const map=L.map('map').setView([39.5,-98.35],4);
-L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; OpenStreetMap'}).addTo(map);
-let me=null,meMarker=null,line=null,destMarker=null,followed=false;
+const R=111320, D2R=Math.PI/180;
 function setErr(m){$('err').textContent=m||''}
+
+// ---- Map ----
+const map=new maplibregl.Map({
+  container:'map',
+  style:'https://tiles.openfreemap.org/styles/liberty',
+  center:[-98.35,39.5],zoom:3.5,
+  attributionControl:{compact:true}
+});
+let loaded=false;
+map.on('load',()=>{
+  // Flat map: 3D buildings hide the road in the tilted view.
+  for(const l of map.getStyle().layers)if(l.type==='fill-extrusion')map.setLayoutProperty(l.id,'visibility','none');
+  map.addSource('route',{type:'geojson',data:{type:'FeatureCollection',features:[]}});
+  map.addLayer({id:'route-casing',type:'line',source:'route',layout:{'line-cap':'round','line-join':'round'},paint:{'line-color':'#7a5600','line-width':12}});
+  map.addLayer({id:'route-line',type:'line',source:'route',layout:{'line-cap':'round','line-join':'round'},paint:{'line-color':'#ffb400','line-width':8}});
+  loaded=true;
+});
+
+// ---- Position tracking ----
+// fix: latest GPS reading with velocity (m/s east/north).
+// pos/hdg: what is drawn, eased toward the predicted position every frame.
+let fix=null, pos=null, hdg=0, hdgT=0, zoom=16.5, follow=false, arrow=null, lastFrame=0, routed=false, destMarker=null;
+const ZERO={top:0,bottom:0,left:0,right:0}, EASE=0.5;
+
+function onFix(c,t){
+  const f={lat:c.latitude,lon:c.longitude,t,spd:0,ve:0,vn:0};
+  let spd=(c.speed!=null&&!isNaN(c.speed))?c.speed:null;
+  let h=null;
+  if(fix){
+    const dt=(t-fix.t)/1000;
+    const dx=(f.lon-fix.lon)*R*Math.cos(f.lat*D2R), dy=(f.lat-fix.lat)*R, dist=Math.hypot(dx,dy);
+    if(spd==null)spd=dt>0?dist/dt:0;
+    if(dist>4)h=(Math.atan2(dx,dy)/D2R+360)%360;
+  }
+  spd=spd||0;
+  if(c.heading!=null&&!isNaN(c.heading)&&spd>1)h=c.heading;
+  if(spd>1&&h!=null){
+    hdgT=h;
+    f.spd=spd;f.ve=spd*Math.sin(h*D2R);f.vn=spd*Math.cos(h*D2R);
+  }
+  const first=!fix;
+  fix=f;
+  if(first){
+    const el=document.createElement('div');
+    el.innerHTML='<svg class="arrow" viewBox="0 0 40 40"><path d="M20 3 L34 35 L20 27 L6 35 Z" fill="#2d8cff" stroke="#fff" stroke-width="3" stroke-linejoin="round"/></svg>';
+    arrow=new maplibregl.Marker({element:el,rotationAlignment:'map',pitchAlignment:'map'}).setLngLat([f.lon,f.lat]).addTo(map);
+    follow=true;
+    if(!routed)$('sum').textContent='GPS locked. Enter a destination.';
+  }
+}
+
+function tick(now){
+  requestAnimationFrame(tick);
+  if(!fix)return;
+  const dt=Math.min(0.1,(now-(lastFrame||now))/1000); lastFrame=now;
+  // Predict where we are now from the last fix + velocity (capped, in case GPS stalls).
+  // +EASE: lead by the easing delay so the arrow doesn't trail behind.
+  const ahead=Math.min(1.5,Math.max(0,(now-fix.t)/1000))+EASE;
+  const cosl=Math.cos(fix.lat*D2R);
+  const tLat=fix.lat+fix.vn*ahead/R, tLon=fix.lon+fix.ve*ahead/(R*cosl);
+  if(!pos){pos=[tLon,tLat];hdg=hdgT}
+  else{
+    const jump=Math.hypot((tLon-pos[0])*R*cosl,(tLat-pos[1])*R);
+    const a=jump>150?1:1-Math.exp(-dt/EASE);
+    pos[0]+=(tLon-pos[0])*a; pos[1]+=(tLat-pos[1])*a;
+  }
+  const dh=((hdgT-hdg+540)%360)-180;
+  hdg=(hdg+dh*(1-Math.exp(-dt/0.4))+360)%360;
+  // Zoom out a little at highway speed.
+  const zT=17-Math.max(0,Math.min(1,(fix.spd-8)/22))*2;
+  zoom+=(zT-zoom)*(1-Math.exp(-dt/2));
+  arrow.setLngLat(pos).setRotation(hdg);
+  if(follow)map.jumpTo({center:pos,bearing:hdg,pitch:55,zoom,padding:{top:map.getContainer().clientHeight*0.45,bottom:0,left:0,right:0}});
+}
+requestAnimationFrame(tick);
+
+function showRecenter(label){$('recenter').textContent=label;$('recenter').style.display='block'}
+// The per-frame camera update cancels MapLibre's own gesture events, so watch the raw input.
+function leaveFollow(){if(follow&&fix){follow=false;showRecenter('Re-center')}}
+const cv=map.getCanvasContainer();let down=null;
+cv.addEventListener('pointerdown',e=>{down=[e.clientX,e.clientY]});
+cv.addEventListener('pointermove',e=>{if(down&&Math.hypot(e.clientX-down[0],e.clientY-down[1])>8)leaveFollow()});
+addEventListener('pointerup',()=>{down=null});
+addEventListener('pointercancel',()=>{down=null});
+cv.addEventListener('wheel',leaveFollow,{passive:true});
+$('recenter').onclick=()=>{follow=true;$('recenter').style.display='none';keepAwake()};
+
 if(!navigator.geolocation){setErr('This browser has no GPS support.')}
-else navigator.geolocation.watchPosition(p=>{
-  me=[p.coords.latitude,p.coords.longitude];
-  if(!meMarker)meMarker=L.circleMarker(me,{radius:8,color:'#fff',weight:2,fillColor:'#2d8cff',fillOpacity:1}).addTo(map);
-  else meMarker.setLatLng(me);
-  if(!followed){map.setView(me,13);followed=true}
-  if(!line)$('sum').textContent='GPS locked. Enter a destination.';
-},e=>setErr('GPS error: '+e.message+'. Allow location access.'),{enableHighAccuracy:true,maximumAge:3000});
+else navigator.geolocation.watchPosition(p=>onFix(p.coords,performance.now()),
+  e=>setErr('GPS error: '+e.message+'. Allow location access.'),
+  {enableHighAccuracy:true,maximumAge:0});
+
+// ---- Keep the screen on while navigating ----
+let wake=null, wantWake=false;
+async function keepAwake(){
+  wantWake=true;
+  try{if('wakeLock' in navigator&&!wake){wake=await navigator.wakeLock.request('screen');wake.addEventListener('release',()=>{wake=null})}}catch(e){}
+}
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&wantWake)keepAwake()});
+
+// ---- Routing ----
 function decode(str,prec=6){
   let i=0,lat=0,lng=0,out=[],f=Math.pow(10,prec);
   while(i<str.length){
@@ -75,7 +172,8 @@ function decode(str,prec=6){
 }
 async function route(){
   setErr('');
-  if(!me){setErr('No GPS fix yet.');return}
+  keepAwake();
+  if(!fix){setErr('No GPS fix yet.');return}
   const q=$('dest').value.trim();
   if(!q){setErr('Enter a destination.');return}
   $('sum').textContent='Finding destination...';
@@ -85,7 +183,7 @@ async function route(){
     const d=[+g[0].lat,+g[0].lon];
     const ft=3.28084;
     const body={
-      locations:[{lat:me[0],lon:me[1]},{lat:d[0],lon:d[1]}],
+      locations:[{lat:fix.lat,lon:fix.lon},{lat:d[0],lon:d[1]}],
       costing:'truck',
       costing_options:{truck:{
         height:+(($('h').value/ft)+0.1).toFixed(2),
@@ -98,15 +196,23 @@ async function route(){
     const r=await fetch('https://valhalla1.openstreetmap.de/route?json='+encodeURIComponent(JSON.stringify(body)));
     const j=await r.json();
     if(!r.ok||!j.trip){setErr(j.error||'No truck route found.');$('sum').textContent='';return}
-    const leg=j.trip.legs[0],pts=decode(leg.shape);
-    if(line)map.removeLayer(line);
-    if(destMarker)map.removeLayer(destMarker);
-    line=L.polyline(pts,{color:'#ffb400',weight:6}).addTo(map);
-    destMarker=L.marker(d).addTo(map);
-    map.fitBounds(line.getBounds(),{padding:[30,30]});
+    const leg=j.trip.legs[0];
+    const coords=decode(leg.shape).map(p=>[p[1],p[0]]);
+    if(!loaded)await new Promise(res=>map.once('load',res));
+    map.getSource('route').setData({type:'Feature',properties:{},geometry:{type:'LineString',coordinates:coords}});
+    if(destMarker)destMarker.remove();
+    destMarker=new maplibregl.Marker({color:'#ff5a4f'}).setLngLat([d[1],d[0]]).addTo(map);
+    routed=true;
+    // Show the whole route north-up, then "Start" switches to the driving view.
+    follow=false;
+    const b=coords.reduce((b,c)=>b.extend(c),new maplibregl.LngLatBounds(coords[0],coords[0]));
+    map.jumpTo({padding:ZERO,pitch:0,bearing:0});
+    map.fitBounds(b,{padding:{top:40,left:40,right:40,bottom:80},duration:0});
+    showRecenter('Start');
     const s=j.trip.summary;
     $('sum').textContent=s.length.toFixed(1)+' mi, '+Math.round(s.time/60)+' min (avoids under '+$('h').value+' ft + 0.1 m margin)';
-    $('steps').innerHTML=leg.maneuvers.map(m=>'<li>'+m.instruction+'</li>').join('');
+    const ol=$('steps');ol.innerHTML='';
+    for(const m of leg.maneuvers){const li=document.createElement('li');li.textContent=m.instruction;ol.appendChild(li)}
   }catch(e){setErr('Request failed: '+e.message)}
 }
 $('go').onclick=route;
