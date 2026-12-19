@@ -549,24 +549,50 @@ $('star').onclick=()=>{
 // ---- Low-bridge warning ----
 // About 30 s before a red or orange sign that is ahead of us (on the planned route,
 // or straight ahead in our direction of travel): flash the screen and say the height.
+// A height belongs to the road that goes UNDER the bridge. If our road crosses that road
+// (we're driving over the bridge), it doesn't apply: we only warn when we travel along it.
 const warned=new Map(); // sign id -> time warned
+// Returns the direction we'll be travelling at the sign (degrees), or -1 if it isn't ahead of us.
 function bridgeAhead(c,reach){
   const cosl=Math.cos(fix.lat*D2R);
   const x=(c[0]-fix.lon)*R*cosl, y=(c[1]-fix.lat)*R, d=Math.hypot(x,y);
-  if(d>reach)return false;
+  if(d>reach)return -1;
   if(nav&&navOn&&nav.off===0){ // on route: only bridges within 25 m of the route ahead
     const co=nav.coords;
     for(let i=nav.seg;i<co.length-1&&nav.cum[i]<nav.along+reach;i++){
       const ax=(co[i][0]-c[0])*R*cosl, ay=(co[i][1]-c[1])*R, bx=(co[i+1][0]-c[0])*R*cosl, by=(co[i+1][1]-c[1])*R;
       const dx=bx-ax, dy=by-ay, L2=dx*dx+dy*dy, t=L2?Math.max(0,Math.min(1,-(ax*dx+ay*dy)/L2)):0;
-      if(Math.hypot(ax+dx*t,ay+dy*t)<25&&nav.cum[i]+Math.sqrt(L2)*t>nav.along+5)return true;
+      if(Math.hypot(ax+dx*t,ay+dy*t)<25&&nav.cum[i]+Math.sqrt(L2)*t>nav.along+5)return (Math.atan2(dx,dy)/D2R+360)%360;
     }
-    return false;
+    return -1;
   }
   // no route, or off it: straight ahead: within 25 m either side of our line of travel
   const h=hdgT*D2R, fwd=x*Math.sin(h)+y*Math.cos(h), side=Math.abs(x*Math.cos(h)-y*Math.sin(h));
-  return fwd>10&&side<25;
+  return fwd>10&&side<25?hdgT:-1;
 }
+// Direction of the low road at each sign, asked from the route planner's server only for
+// signs coming up ahead. null = unknown (then we warn anyway, to be safe). Remembered on the phone.
+const roadDir=new Map(Object.entries((()=>{try{return JSON.parse(localStorage.getItem('trRoadDir'))||{}}catch(e){return {}}})()));
+let dirBusy=false;
+async function lookupDir(f){
+  const id=f.properties.id;
+  if(f.properties.mine){roadDir.set(id,f.properties.brg??null);return}
+  if(dirBusy)return;
+  dirBusy=true;roadDir.set(id,'pending');
+  let dir=null;
+  try{
+    const [lon,lat]=f.geometry.coordinates;
+    const q={locations:[{lat,lon}],verbose:true,costing:'auto'};
+    const j=await (await fetch('https://valhalla1.openstreetmap.de/locate?json='+encodeURIComponent(JSON.stringify(q)))).json();
+    const way=+String(id).slice(1), edges=(j[0]&&j[0].edges)||[];
+    const e=id[0]==='w'?edges.find(e=>(e.way_id||e.edge_info&&e.edge_info.way_id)===way):edges[0];
+    if(e&&e.heading!=null)dir=e.heading;
+  }catch(e){}
+  roadDir.set(id,dir);dirBusy=false;
+  try{const o={};for(const [k,v] of roadDir)if(v!=='pending')o[k]=v;localStorage.setItem('trRoadDir',JSON.stringify(o))}catch(e){}
+}
+// true if our direction and the road's differ by more than 35 degrees (either way along it)
+function crossing(a,b){let d=Math.abs(a-b)%180;return Math.min(d,180-d)>35}
 function spokenHeight(label){
   const m=label.match(/(\d+)'(\d+)/);
   if(!m)return 'height unknown';
@@ -581,7 +607,12 @@ function bridgeWarn(){
     if(lv==='ok')continue;
     const t=warned.get(f.properties.id);
     if(t&&now-t<600000)continue; // once per bridge every 10 min
-    if(!bridgeAhead(f.geometry.coordinates,reach))continue;
+    const our=bridgeAhead(f.geometry.coordinates,reach);
+    if(our<0)continue;
+    const dir=roadDir.get(f.properties.id);
+    if(dir===undefined){lookupDir(f);continue} // ask now; decide on the next GPS update
+    if(dir==='pending')continue;
+    if(dir!==null&&crossing(our,dir))continue;  // we go over it, not under it
     if(!hit||lv==='red'){hit={f,lv};if(lv==='red')break}
   }
   if(!hit)return;
@@ -846,7 +877,7 @@ let marks=[];
 try{marks=JSON.parse(localStorage.getItem('trMarks'))||[]}catch(e){}
 function markFeature(k){
   const m=k.m||0; // unknown height counts as too low
-  return {type:'Feature',properties:{id:k.id,m,mine:1,label:(k.m?ftLabel(k.m):'Low')+' (yours)'},geometry:{type:'Point',coordinates:[k.lon,k.lat]}};
+  return {type:'Feature',properties:{id:k.id,m,mine:1,brg:k.brg??null,label:(k.m?ftLabel(k.m):'Low')+' (yours)'},geometry:{type:'Point',coordinates:[k.lon,k.lat]}};
 }
 function saveMarks(){try{localStorage.setItem('trMarks',JSON.stringify(marks))}catch(e){}}
 for(const k of marks)signs.set(k.id,markFeature(k));
@@ -859,7 +890,8 @@ $('markbtn').onclick=()=>{
 };
 function addMark(m){
   const at=fix?[fix.lon,fix.lat]:[map.getCenter().lng,map.getCenter().lat];
-  const k={id:'mine'+Date.now(),lon:+at[0].toFixed(6),lat:+at[1].toFixed(6),m:m||null};
+  const k={id:'mine'+Date.now(),lon:+at[0].toFixed(6),lat:+at[1].toFixed(6),m:m||null,
+           brg:fix&&fix.spd>2?Math.round(hdgT):null}; // the road we're on is the one under the bridge
   marks.push(k);saveMarks();signs.set(k.id,markFeature(k));drawSigns();
   $('markdlg').hidden=true;
 }
