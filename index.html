@@ -23,6 +23,11 @@ label{font-size:13px;color:var(--mute);display:flex;flex-direction:column;gap:3p
 #sum{font-weight:700}
 #err{color:var(--bad)}
 ol{margin:6px 0 0;padding-left:22px;color:var(--mute);font-size:14px}
+#steps{display:none;font-size:18px;color:var(--ink)}
+#steps li{margin:8px 0}
+body.dirs #steps{display:block}
+body.dirs #info{max-height:55%}
+#dirbtn{display:none;width:100%;margin-top:8px;padding:12px;font-size:17px}
 .warn{font-size:12px;color:var(--mute);margin-top:6px}
 #banner{position:absolute;top:10px;left:10px;right:66px;display:none;background:#182027f0;border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:19px;font-weight:700;z-index:2;box-shadow:0 2px 10px #0008}
 #flash{position:fixed;inset:0;pointer-events:none;z-index:10;opacity:0}
@@ -125,6 +130,7 @@ body.closed .warn{display:none}
   <div id="info">
     <div id="sum">Waiting for GPS...</div>
     <div id="err"></div>
+    <button id="dirbtn" class="ghost">Show directions &#9662;</button>
     <ol id="steps"></ol>
     <div class="warn">Routing and the height signs on the map use OpenStreetMap clearance tags (red = no go, orange = 1 to 6 inches to spare, go slow). Bridges nobody has tagged show no sign, so watch posted clearance signs.<span id="hdate"></span></div>
   </div>
@@ -488,6 +494,7 @@ function useTrip(trip,reroute){
   $('sum').textContent=s.length.toFixed(1)+' mi, '+Math.round(s.time/60)+' min (avoids under '+truckLabel()+' + 1 in)';
   const ol=$('steps');ol.innerHTML='';
   for(const m of leg.maneuvers){const li=document.createElement('li');li.textContent=m.instruction;ol.appendChild(li)}
+  $('dirbtn').style.display='block';
   $('star').style.display=favs.some(f=>f.lat===dest[0]&&f.lon===dest[1])?'none':'block';
 }
 
@@ -522,7 +529,7 @@ function showChoices(trips){
   go.onclick=()=>{keepAwake();useTrip(choiceTrips[choiceSel],false)};
   box.appendChild(go);
   box.hidden=false;
-  $('sum').textContent='Pick a route, then Start:';$('steps').innerHTML='';
+  $('sum').textContent='Pick a route, then Start:';$('steps').innerHTML='';showDirs(false);$('dirbtn').style.display='none';
   map.resize(); // the cards just took space from the map: fit the routes into what's left
   const bb=new maplibregl.LngLatBounds();for(const f of choiceFeats)for(const c of f.geometry.coordinates)bb.extend(c);
   map.jumpTo({padding:ZERO,pitch:0,bearing:0});
@@ -1036,6 +1043,14 @@ for(const layer of ['clear','clear-dot'])map.on('click',layer,e=>{
   marks=marks.filter(k=>k.id!==f.properties.id);saveMarks();signs.delete(f.properties.id);drawSigns();
 });
 
+// ---- Directions list: hidden while driving, one tap to show ----
+function showDirs(on){
+  document.body.classList.toggle('dirs',on);
+  $('dirbtn').innerHTML=on?'Hide directions &#9652;':'Show directions &#9662;';
+  map.resize();
+}
+$('dirbtn').onclick=()=>showDirs(!document.body.classList.contains('dirs'));
+
 // ---- End route ----
 // Stops directions and clears the route from the map; the map keeps following you.
 function endRoute(quiet){
@@ -1044,7 +1059,7 @@ function endRoute(quiet){
   stopNav();clearChoices();routed=false;dest=null;destText='';
   if(map.getSource('route'))map.getSource('route').setData({type:'FeatureCollection',features:[]});
   if(destMarker){destMarker.remove();destMarker=null}
-  $('steps').innerHTML='';$('err').textContent='';
+  $('steps').innerHTML='';$('err').textContent='';showDirs(false);$('dirbtn').style.display='none';
   $('sum').textContent=fix?'GPS locked. Enter a destination.':'Waiting for GPS...';
   $('star').style.display='none';$('endbtn').style.display='none';
   if($('recenter').textContent==='Start')$('recenter').style.display='none';
