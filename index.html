@@ -944,6 +944,10 @@ function startNav(){
 function stopNav(){navOn=false;nav=null;$('banner').style.display='none';hush()}
 
 // Called on every GPS fix: find where we are on the route and speak what's coming.
+// Miles and minutes left plus arrival time. Also redrawn every 15 s: a phone standing still gets
+// no new GPS fixes, but the arrival time still has to move on with the clock.
+function showLeft(){if(navOn&&nav&&nav.left!=null)$('sum').textContent=sumText(nav.leftMi,nav.left)}
+setInterval(showLeft,15000);
 function navUpdate(){
   if(!nav||!navOn||!fix)return;
   const c=nav.coords, cosl=Math.cos(fix.lat*D2R);
@@ -979,7 +983,7 @@ function navUpdate(){
   // Time and miles left, and the arrival time, from the route's own times for each stretch.
   let left=0;for(let j=k;j<mans.length;j++)left+=mans[j].time||0;
   if(k>0){const p=mans[k-1],span=m.d-p.d;left+=(p.time||0)*(span>0?dk/span:0)}
-  $('sum').textContent=sumText((nav.cum[nav.cum.length-1]-along)/1609.34,left);
+  nav.left=left;nav.leftMi=(nav.cum[nav.cum.length-1]-along)/1609.34;showLeft();
   // Make the next lines' audio now, so they play the moment they're due.
   prepare(m.verbal_pre_transition_instruction||m.instruction);
   if(!nav.early.has(k))prepare(alertText(m,Math.min(dk,earlyAt)));
