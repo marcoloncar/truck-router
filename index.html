@@ -337,14 +337,24 @@ function loadSquares(lon,lat){
   const la=Math.floor(lat), lo=Math.floor(lon);
   for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){
     const k=(la+dy)+'_'+(lo+dx), st=sq.get(k);
-    if(!hIndex.has(k)||st==='busy'||st==='ok'||(st&&Date.now()<st))continue;
-    sq.set(k,'busy');
-    fetch('heights/'+k+'.json').then(r=>{if(!r.ok)throw 0;return r.json()}).then(rows=>{
-      for(const [x,y,m,id] of rows)signs.set(id,{type:'Feature',properties:{id,m,label:ftLabel(m)},geometry:{type:'Point',coordinates:[x,y]}});
-      sq.set(k,'ok');
-      drawSigns();
-    }).catch(()=>sq.set(k,Date.now()+30000));
+    loadTile(k);
   }
+}
+// One 1x1 degree square of heights. Rows: [lon, lat, metres, id, road the bridge carries].
+// id "w..." / "n..." = OpenStreetMap; "u..." = bridge inventory, the road UNDER the bridge is low;
+// "o..." = bridge inventory, the road ON the bridge is low (something overhead, like a truss).
+const tileWait=new Map();
+function loadTile(k){
+  const st=sq.get(k);
+  if(!hIndex||!hIndex.has(k)||st==='ok'||(typeof st==='number'&&Date.now()<st))return Promise.resolve();
+  if(tileWait.has(k))return tileWait.get(k);
+  sq.set(k,'busy');
+  const p=fetch('heights/'+k+'.json').then(r=>{if(!r.ok)throw 0;return r.json()}).then(rows=>{
+    for(const [x,y,m,id,car] of rows)signs.set(id,{type:'Feature',properties:{id,m,car:car||'',label:ftLabel(m)},geometry:{type:'Point',coordinates:[x,y]}});
+    sq.set(k,'ok');
+    drawSigns();
+  }).catch(()=>sq.set(k,Date.now()+30000)).finally(()=>tileWait.delete(k));
+  tileWait.set(k,p);return p;
 }
 function loadSigns(){
   if(!hIndex||!loaded)return;
@@ -455,11 +465,11 @@ async function route(){
 }
 // Plans a truck route from the current position to `dest`.
 // reroute=true keeps the driving view and voice going (used after leaving the route).
-async function routeTo(reroute){
+async function routeTo(reroute,extraEx=[],tries=0,prev=null){
   const ft=1/0.3048;
   const body={
     locations:[{lat:fix.lat,lon:fix.lon,...(reroute&&fix.spd>1?{heading:Math.round(hdgT),heading_tolerance:45}:{})},{lat:dest[0],lon:dest[1]}],
-    ...(myLowSpots().length?{exclude_locations:myLowSpots()}:{}), // your own red marks
+    ...(myLowSpots().length||extraEx.length?{exclude_locations:[...myLowSpots(),...extraEx]}:{}), // your own red marks + low bridges found below
     costing:'truck',
     costing_options:{truck:{
       height:+(truckM()+MARGIN).toFixed(3),
@@ -473,12 +483,52 @@ async function routeTo(reroute){
   const r=await fetch('https://valhalla1.openstreetmap.de/route?json='+encodeURIComponent(JSON.stringify(body)));
   const j=await r.json();
   if(!dest)return false; // route was ended while this was on its way
-  if(!r.ok||!j.trip){if(!reroute){setErr(j.error||'No truck route found.');$('sum').textContent=''}return false}
+  if((!r.ok||!j.trip)&&!prev){if(!reroute){setErr(j.error||'No truck route found.');$('sum').textContent=''}return false}
   if(!loaded)await new Promise(res=>map.once('load',res));
-  const trips=[j.trip,...(j.alternates||[]).map(a=>a.trip)].filter(Boolean);
+  let trips=j.trip?[j.trip,...(j.alternates||[]).map(a=>a.trip)].filter(Boolean):prev; // no way around: keep the earlier routes
+  // The route planner only knows OpenStreetMap heights. Check each route against all the signs
+  // (bridge inventory ones too) and drop routes that go under one too low for the truck.
+  if(!reroute)$('sum').textContent='Checking bridges on the route...';
+  const hits=await Promise.all(trips.map(t=>routeHits(decode(t.legs[0].shape).map(p=>[p[1],p[0]]))));
+  if(!dest)return false;
+  const ok=trips.filter((t,i)=>!hits[i].length);
+  if(!ok.length&&tries<2&&j.trip){
+    // Every route goes under a low bridge: ask again with those spots blocked.
+    const ex=[...extraEx];for(const h of hits.flat())if(!ex.some(e=>Math.abs(e.lat-h.lat)<1e-4&&Math.abs(e.lon-h.lon)<1e-4))ex.push(h);
+    return routeTo(reroute,ex.slice(0,40),tries+1,prev||trips);
+  }
+  if(ok.length)trips=ok;
+  else setErr('Warning: no route found around every low bridge. Watch for the warnings and the posted signs.');
   if(!reroute){showChoices(trips);return true} // always show the route(s) first; driving starts on Go
-  useTrip(j.trip,reroute);
+  useTrip(trips[0],reroute);
   return true;
+}
+// Red signs (too low for the truck) that this line passes under. Each comes back as a spot on the
+// line itself, with the line's direction there, so blocking it blocks this road and not the bridge.
+async function routeHits(coords){
+  const tiles=new Set();for(const [x,y] of coords)tiles.add(Math.floor(y)+'_'+Math.floor(x));
+  await Promise.all([...tiles].map(loadTile));
+  let minX=1e9,minY=1e9,maxX=-1e9,maxY=-1e9;
+  for(const [x,y] of coords){minX=Math.min(minX,x);maxX=Math.max(maxX,x);minY=Math.min(minY,y);maxY=Math.max(maxY,y)}
+  const out=[];
+  for(const f of signs.values()){
+    if(signLevel(f.properties.m)!=='red')continue;
+    const [px,py]=f.geometry.coordinates;
+    if(px<minX-0.001||px>maxX+0.001||py<minY-0.001||py>maxY+0.001)continue;
+    const cosl=Math.cos(py*D2R);let best=1e9,bi=-1,bt=0;
+    for(let i=0;i<coords.length-1;i++){
+      const ax=(coords[i][0]-px)*R*cosl, ay=(coords[i][1]-py)*R, bx=(coords[i+1][0]-px)*R*cosl, by=(coords[i+1][1]-py)*R;
+      if(Math.min(Math.abs(ax),Math.abs(bx))>2000&&ax*bx>0)continue;
+      const dx=bx-ax,dy=by-ay,L2=dx*dx+dy*dy,t=L2?Math.max(0,Math.min(1,-(ax*dx+ay*dy)/L2)):0,d=Math.hypot(ax+dx*t,ay+dy*t);
+      if(d<best){best=d;bi=i;bt=t}
+    }
+    if(best>25)continue;
+    const a=coords[bi],b=coords[bi+1];
+    const brg=(Math.atan2((b[0]-a[0])*cosl,b[1]-a[1])/D2R+360)%360;
+    if(!passesUnder(brg,await getDir(f)))continue;
+    out.push({lat:a[1]+(b[1]-a[1])*bt,lon:a[0]+(b[0]-a[0])*bt,heading:Math.round(brg),heading_tolerance:30});
+  }
+  return out;
 }
 // Put one planned trip on the map and (unless rerouting mid-drive) start driving it.
 function useTrip(trip,reroute){
@@ -711,22 +761,49 @@ function bridgeAhead(c,reach){
 // signs coming up ahead. null = unknown (then we warn anyway, to be safe). Remembered on the phone.
 const roadDir=new Map(Object.entries((()=>{try{return JSON.parse(localStorage.getItem('trRoadDir'))||{}}catch(e){return {}}})()));
 let dirBusy=false;
-async function lookupDir(f){
+// A number = direction of the low road itself. {c:n} = bridge inventory "under" sign: n is the
+// direction of the bridge, and the low road is whatever passes under it, crossing that direction.
+const GENERIC=new Set('STREET ST AVENUE AVE ROAD RD ROUTE RTE RT HWY HIGHWAY RAMP RMP RAMPS AND CONN CON CONNECTOR EB WB NB SB BLVD BOULEVARD DRIVE DR LANE LN PIKE TPKE NORTH SOUTH EAST WEST STATE COUNTY OVER THE TO OF US SR CR'.split(' '));
+function nameToks(t){return new Set(String(t||'').toUpperCase().replace(/([A-Z])(\d)/g,'$1 $2').replace(/(\d)([A-Z])/g,'$1 $2').split(/[^A-Z0-9]+/).filter(w=>w&&(/^\d+$/.test(w)||w.length>=3&&!GENERIC.has(w))))}
+async function fetchDir(f){
   const id=f.properties.id;
-  if(f.properties.mine){roadDir.set(id,f.properties.brg??null);return}
-  if(dirBusy)return;
-  dirBusy=true;roadDir.set(id,'pending');
-  let dir=null;
-  try{
-    const [lon,lat]=f.geometry.coordinates;
-    const q={locations:[{lat,lon}],verbose:true,costing:'auto'};
-    const j=await (await fetch('https://valhalla1.openstreetmap.de/locate?json='+encodeURIComponent(JSON.stringify(q)))).json();
-    const way=+String(id).slice(1), edges=(j[0]&&j[0].edges)||[];
+  if(f.properties.mine)return f.properties.brg??null;
+  const nbi=id[0]==='u'||id[0]==='o';
+  const [lon,lat]=f.geometry.coordinates;
+  const q={locations:[{lat,lon,...(nbi?{radius:60}:{})}],verbose:true,costing:'auto'};
+  const j=await (await fetch('https://valhalla1.openstreetmap.de/locate?json='+encodeURIComponent(JSON.stringify(q)))).json();
+  const edges=(j[0]&&j[0].edges)||[];
+  if(!nbi){
+    const way=+String(id).slice(1);
     const e=id[0]==='w'?edges.find(e=>(e.way_id||e.edge_info&&e.edge_info.way_id)===way):edges[0];
-    if(e&&e.heading!=null)dir=e.heading;
-  }catch(e){}
-  roadDir.set(id,dir);dirBusy=false;
-  try{const o={};for(const [k,v] of roadDir)if(v!=='pending')o[k]=v;localStorage.setItem('trRoadDir',JSON.stringify(o))}catch(e){}
+    return e&&e.heading!=null?e.heading:null;
+  }
+  // The bridge is the nearby road the map marks as a bridge (the one named like the road it carries, if several).
+  const br=edges.filter(e=>e.edge&&e.edge.bridge&&e.heading!=null);
+  if(!br.length)return null; // can't tell: warn anyway
+  const want=nameToks(f.properties.car);
+  const score=e=>{let n=0;const have=nameToks(((e.edge_info&&e.edge_info.names)||[]).join(' '));for(const w of want)if(have.has(w))n+=/^\d/.test(w)?2:1;return n};
+  br.sort((a,b)=>score(b)-score(a)||a.distance-b.distance);
+  return id[0]==='o'?br[0].heading:{c:br[0].heading};
+}
+function saveDirs(){try{const o={};for(const [k,v] of roadDir)if(v!=='pending')o[k]=v;localStorage.setItem('trRoadDir',JSON.stringify(o))}catch(e){}}
+async function getDir(f){
+  const id=f.properties.id, had=roadDir.get(id);
+  if(had!==undefined&&had!=='pending')return had;
+  let dir=null;try{dir=await fetchDir(f)}catch(e){}
+  roadDir.set(id,dir);saveDirs();return dir;
+}
+async function lookupDir(f){
+  if(dirBusy)return;
+  dirBusy=true;roadDir.set(f.properties.id,'pending');
+  let dir=null;try{dir=await fetchDir(f)}catch(e){}
+  roadDir.set(f.properties.id,dir);dirBusy=false;saveDirs();
+}
+// Does travelling in direction `our` take us under/through this clearance?
+function passesUnder(our,dir){
+  if(dir==null)return true;
+  if(typeof dir==='number')return !crossing(our,dir);
+  return crossing(our,dir.c);
 }
 // true if our direction and the road's differ by more than 35 degrees (either way along it)
 function crossing(a,b){let d=Math.abs(a-b)%180;return Math.min(d,180-d)>35}
@@ -749,7 +826,7 @@ function bridgeWarn(){
     const dir=roadDir.get(f.properties.id);
     if(dir===undefined){lookupDir(f);continue} // ask now; decide on the next GPS update
     if(dir==='pending')continue;
-    if(dir!==null&&crossing(our,dir))continue;  // we go over it, not under it
+    if(!passesUnder(our,dir))continue;  // we go over it, not under it
     if(!hit||lv==='red'){hit={f,lv};if(lv==='red')break}
   }
   if(!hit)return;

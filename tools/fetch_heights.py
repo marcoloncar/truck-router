@@ -10,6 +10,7 @@ Delete that folder to fetch everything fresh.
 Output:
   heights/index.json        {"date": "...", "tiles": ["41_-88", ...]}
   heights/<lat>_<lon>.json  [[lon, lat, metres, "w123"], ...] for a 1x1 degree square
+                            (bridge inventory rows: [lon, lat, metres, "u.."/"o..", carried road])
                             (lat/lon = the square's south-west corner, rounded down)
 """
 import json, math, os, re, sys, time, urllib.parse, urllib.request
@@ -113,6 +114,9 @@ def main():
                 t = f"{math.floor(lat)}_{math.floor(lon)}"
                 tiles.setdefault(t, []).append([round(lon, 5), round(lat, 5), round(m, 4), key])
 
+    # National Bridge Inventory clearances (tools/fetch_nbi.py), skipped where OpenStreetMap
+    # already has the same or a lower height within 40 m.
+    nbi = add_nbi(tiles)
     os.makedirs(OUT, exist_ok=True)
     for old in os.listdir(OUT):
         if old.endswith(".json"):
@@ -121,8 +125,49 @@ def main():
         with open(os.path.join(OUT, t + ".json"), "w", encoding="utf-8") as fh:
             json.dump(rows, fh, separators=(",", ":"))
     with open(os.path.join(OUT, "index.json"), "w", encoding="utf-8") as fh:
-        json.dump({"date": date.today().isoformat(), "count": len(seen), "tiles": sorted(tiles)}, fh)
-    print(f"wrote {len(seen)} heights in {len(tiles)} files", flush=True)
+        json.dump({"date": date.today().isoformat(), "count": len(seen) + nbi, "tiles": sorted(tiles)}, fh)
+    print(f"wrote {len(seen)} OpenStreetMap + {nbi} bridge inventory heights in {len(tiles)} files", flush=True)
+
+
+def add_nbi(tiles):
+    """Rows [lon, lat, metres, id, road the bridge carries]; id "u..." = the clearance is for the
+    road UNDER the bridge, "o..." = for the road ON it (something overhead, like a truss)."""
+    f = os.path.join(CACHE, "nbi.json")
+    if not os.path.exists(f):
+        return 0
+    with open(f, encoding="utf-8") as fh:
+        recs = json.load(fh)
+    grid = {}  # OpenStreetMap heights by ~100 m cell, for the duplicate check
+    for rows in tiles.values():
+        for lon, lat, m, *_ in rows:
+            grid.setdefault((round(lat * 1000), round(lon * 1000)), []).append((lon, lat, m))
+    def osm_near(lon, lat):
+        best = None
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                for x, y, m in grid.get((round(lat * 1000) + dy, round(lon * 1000) + dx), []):
+                    if math.hypot((x - lon) * 111320 * math.cos(math.radians(lat)), (y - lat) * 110540) < 40:
+                        best = m if best is None else min(best, m)
+        return best
+    n, seen = 0, set()
+    for r in recs:
+        lat, lon = r.get("LATDD"), r.get("LONGDD")
+        if not lat or not lon or not (15 < lat < 72) or not (-180 < lon < -60):
+            continue
+        sid = (str(r.get("STATE_CODE_001")) + "_" + (r.get("STRUCTURE_NUMBER_008") or "").strip())
+        carried = (r.get("FACILITY_CARRIED_007") or "").strip()
+        for kind, m in (("u", r.get("VERT_CLR_UND_054B") if r.get("VERT_CLR_UND_REF_054A") == "H" else None),
+                        ("o", r.get("VERT_CLR_OVER_MT_053"))):
+            if not m or not (1.5 <= m < 5.5) or kind + sid in seen:
+                continue
+            o = osm_near(lon, lat)
+            if o is not None and o <= m + 0.08:
+                continue  # OpenStreetMap has it (tied to the exact road, which the route planner uses)
+            seen.add(kind + sid)
+            t = f"{math.floor(lat)}_{math.floor(lon)}"
+            tiles.setdefault(t, []).append([round(lon, 5), round(lat, 5), round(m, 4), kind + sid, carried])
+            n += 1
+    return n
 
 
 if __name__ == "__main__":
