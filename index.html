@@ -795,17 +795,15 @@ function sysVoices(){
 function sysVoice(){
   const vs=sysVoices();
   if(voiceSel.startsWith('sys:')){const v=vs.find(x=>x.voiceURI===voiceSel.slice(4));if(v)return v}
-  return vs[0]||null;
+  return null; // 'phone' = the phone's default voice, as it always was
 }
 function sysStatus(){
   const v=sysVoice();
-  if(!v){voiceStatus('Using the phone\u2019s own voice.');return}
-  if(vq(v)>=2)voiceStatus('\u2713 Using '+v.name+'.','ok');
-  else voiceStatus('Using '+v.name+'. For a much better voice: '+(IOS?'iPhone Settings \u2192 Accessibility \u2192 Spoken Content \u2192 Voices \u2192 English, download one marked Premium or Enhanced (e.g. Ava), then reopen this page.':'download a better voice in your phone\u2019s text-to-speech settings.'));
+  voiceStatus(v?'Using '+v.name+'.':'Using the phone\u2019s own voice.');
 }
 function fillVoices(){
   const vs=sysVoices(), esc=t=>t.replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;');
-  let h='<option value="phone">Best phone voice (automatic)</option>';
+  let h='<option value="phone">Phone voice</option>';
   if(vs.length)h+='<optgroup label="Voices on this phone">'+vs.map(v=>'<option value="sys:'+esc(v.voiceURI)+'">'+esc(v.name)+'</option>').join('')+'</optgroup>';
   if(!IOS)h+='<optgroup label="Natural voices: one-time download, up to 330 MB (use Wi-Fi)">'+
     VOICES.slice(1).map(([k,n])=>'<option value="'+k+'">'+n+'</option>').join('')+'</optgroup>';
