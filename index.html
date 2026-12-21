@@ -307,6 +307,12 @@ function colorSigns(){
 }
 // Truck size: height as feet + inches; remembered on this phone.
 function truckM(){return ((+$('hft').value||0)*12+(+$('hin').value||0))*0.0254}
+// "42 min · arrive 3:45 PM": travel time with the clock time you'd get there.
+function fmtTime(sec){
+  const m=Math.round(sec/60), t=m>=60?Math.floor(m/60)+' h '+(m%60)+' min':m+' min';
+  return t+' \u00b7 arrive '+new Date(Date.now()+sec*1000).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});
+}
+function sumText(mi,sec){return mi.toFixed(1)+' mi, '+fmtTime(sec)+' (avoids under '+truckLabel()+' + 1 in)'}
 function truckLabel(){return (+$('hft').value||0)+"'"+(+$('hin').value||0)+'"'}
 try{const t=JSON.parse(localStorage.getItem('trTruck'));if(t){$('hft').value=t.ft;$('hin').value=t.in;$('w').value=t.w;$('t').value=t.t}}catch(e){}
 for(const id of ['hft','hin','w','t'])$(id).addEventListener('input',()=>{
@@ -491,7 +497,7 @@ function useTrip(trip,reroute){
     setMenu(false);startNav();
   }
   const s=trip.summary;
-  $('sum').textContent=s.length.toFixed(1)+' mi, '+Math.round(s.time/60)+' min (avoids under '+truckLabel()+' + 1 in)';
+  $('sum').textContent=sumText(s.length,s.time);
   const ol=$('steps');ol.innerHTML='';
   for(const m of leg.maneuvers){const li=document.createElement('li');li.textContent=m.instruction;ol.appendChild(li)}
   $('dirbtn').style.display='block';
@@ -520,7 +526,7 @@ function showChoices(trips){
   const box=$('choices');box.innerHTML='';
   trips.forEach((t,i)=>{
     const b=document.createElement('button');b.className='choice';
-    const big=document.createElement('b');big.textContent=Math.round(t.summary.time/60)+' min \u00b7 '+t.summary.length.toFixed(1)+' mi'+(trips.length===1?'  (only truck route)':t.summary.time===fastest?'  (fastest)':'');
+    const big=document.createElement('b');big.textContent=fmtTime(t.summary.time)+' \u00b7 '+t.summary.length.toFixed(1)+' mi'+(trips.length===1?'  (only truck route)':t.summary.time===fastest?'  (fastest)':'');
     const sm=document.createElement('small');sm.textContent=viaText(t)?'via '+viaText(t):'';
     b.append(big,sm);b.onclick=()=>selectChoice(i);
     box.appendChild(b);
@@ -764,34 +770,67 @@ const VOICES=[['phone','Phone voice'],['af_heart','Heart (female)'],['af_bella',
 // of memory with the full-size model and kills the page, so iPhones only ever get the small one.
 const IOS=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
 const DEFVOICE=IOS?'phone':'af_heart';
+// 'phone' = the best voice the phone has built in; 'sys:<id>' = one of those picked by hand.
+const isSys=v=>v==='phone'||v.startsWith('sys:');
 let voiceSel=localStorage.getItem('trVoice')||DEFVOICE;
-if(!VOICES.some(v=>v[0]===voiceSel))voiceSel=DEFVOICE; // also moves anyone off the old Piper voices
+if(!isSys(voiceSel)&&!VOICES.some(v=>v[0]===voiceSel))voiceSel=DEFVOICE; // also moves anyone off the old Piper voices
+if(IOS&&!isSys(voiceSel))voiceSel='phone'; // iPhones never load the natural voice: it crashes Safari there
 // Crash guard: if the page died while the natural voice was loading last time, don't try again.
 let crashed=false;
-try{if(localStorage.getItem('trVoiceLoading')==='1'&&voiceSel!=='phone'){crashed=true;voiceSel='phone';localStorage.setItem('trVoice','phone')}
+try{if(localStorage.getItem('trVoiceLoading')==='1'&&!isSys(voiceSel)){crashed=true;voiceSel='phone';localStorage.setItem('trVoice','phone')}
     localStorage.removeItem('trVoiceLoading')}catch(e){}
 let engineReady=false, engineDevice='', voiceReady=null, ttsW=null, ttsSeq=0, queue=[], playing=null, unlocked=false;
 const ttsWait=new Map(), player=new Audio();
 function voiceStatus(t,cls){$('vstat').textContent=t||'';$('vstat').className=cls||''}
 const vname=v=>(VOICES.find(x=>x[0]===v)||[,v])[1].replace(/ \(.*/,'');
-$('voice').innerHTML='<option value="phone">Phone voice</option><optgroup label="Natural voices: one-time download, up to 330 MB (use Wi-Fi)">'+
-  VOICES.slice(1).map(([k,n])=>'<option value="'+k+'">'+n+'</option>').join('')+'</optgroup>';
-$('voice').value=voiceSel;
+// The phone's built-in English voices, best first. On iPhone the "Enhanced" and "Premium" ones
+// (free downloads in Settings > Accessibility > Spoken Content > Voices) sound close to natural.
+const NOVELTY=/albert|bad news|bahh|bells|boing|bubbles|cellos|good news|jester|organ|superstar|trinoids|whisper|wobble|zarvox|fred|junior|ralph|grandma|grandpa|rocko|shelley|eddy|flo|reed|sandy/i;
+function vq(v){const t=(v.name+' '+v.voiceURI).toLowerCase();return t.includes('premium')?3:t.includes('enhanced')||t.includes('neural')||t.includes('natural')?2:1}
+function sysVoices(){
+  if(!('speechSynthesis' in window))return [];
+  return speechSynthesis.getVoices().filter(v=>/^en[-_]/i.test(v.lang)&&!NOVELTY.test(v.name))
+    .sort((a,b)=>vq(b)-vq(a)||(/en[-_]US/i.test(b.lang)-/en[-_]US/i.test(a.lang))||a.name.localeCompare(b.name));
+}
+function sysVoice(){
+  const vs=sysVoices();
+  if(voiceSel.startsWith('sys:')){const v=vs.find(x=>x.voiceURI===voiceSel.slice(4));if(v)return v}
+  return vs[0]||null;
+}
+function sysStatus(){
+  const v=sysVoice();
+  if(!v){voiceStatus('Using the phone\u2019s own voice.');return}
+  if(vq(v)>=2)voiceStatus('\u2713 Using '+v.name+'.','ok');
+  else voiceStatus('Using '+v.name+'. For a much better voice: '+(IOS?'iPhone Settings \u2192 Accessibility \u2192 Spoken Content \u2192 Voices \u2192 English, download one marked Premium or Enhanced (e.g. Ava), then reopen this page.':'download a better voice in your phone\u2019s text-to-speech settings.'));
+}
+function fillVoices(){
+  const vs=sysVoices(), esc=t=>t.replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;');
+  let h='<option value="phone">Best phone voice (automatic)</option>';
+  if(vs.length)h+='<optgroup label="Voices on this phone">'+vs.map(v=>'<option value="sys:'+esc(v.voiceURI)+'">'+esc(v.name)+'</option>').join('')+'</optgroup>';
+  if(!IOS)h+='<optgroup label="Natural voices: one-time download, up to 330 MB (use Wi-Fi)">'+
+    VOICES.slice(1).map(([k,n])=>'<option value="'+k+'">'+n+'</option>').join('')+'</optgroup>';
+  $('voice').innerHTML=h;
+  $('voice').value=voiceSel;
+  if($('voice').value!==voiceSel)$('voice').value='phone'; // picked voice not (yet) listed
+  if(isSys(voiceSel))sysStatus();
+}
+fillVoices();
+if('speechSynthesis' in window)speechSynthesis.addEventListener('voiceschanged',fillVoices); // the list arrives late
 try{caches.delete('piper-voices')}catch(e){} // free the space the old Piper voice used
-function readyText(){voiceReady=engineReady&&voiceSel!=='phone'?voiceSel:null;
-  if(voiceSel==='phone')voiceStatus('Using the phone\u2019s own voice.');else if(engineReady)voiceStatus('\u2713 '+vname(voiceSel)+' is ready'+(engineDevice==='wasm'?' (slow mode: this phone can\u2019t use its graphics chip for it, so the phone voice will fill in when a line isn\u2019t ready in time).':'.'),'ok')}
+function readyText(){voiceReady=engineReady&&!isSys(voiceSel)?voiceSel:null;
+  if(isSys(voiceSel))sysStatus();else if(engineReady)voiceStatus('\u2713 '+vname(voiceSel)+' is ready'+(engineDevice==='wasm'?' (slow mode: this phone can\u2019t use its graphics chip for it, so the phone voice will fill in when a line isn\u2019t ready in time).':'.'),'ok')}
 function loadEngine(){
   if(ttsW)return;
   try{
     ttsW=new Worker('tts/kokoro-worker.js',{type:'module'});ttsW.onmessage=onTts;
     ttsW.onerror=e=>voiceStatus('Natural voice can\u2019t start on this phone ('+(e.message||'worker error')+'). Using phone voice.','bad');
-    if(voiceSel!=='phone')voiceStatus('Natural voice: starting\u2026');
+    if(!isSys(voiceSel))voiceStatus('Natural voice: starting\u2026');
     try{localStorage.setItem('trVoiceLoading','1')}catch(e){}
     ttsW.postMessage({type:'load',small:IOS});
   }catch(e){voiceStatus('Natural voice can\u2019t start on this phone ('+e.message+'). Using phone voice.','bad')}
 }
 function onTts({data:m}){
-  if(m.type==='progress'){if(voiceSel!=='phone')voiceStatus('Natural voice: downloading (one time only) '+Math.round(m.loaded/1e6)+' of '+Math.round((m.total||(IOS?92e6:326e6))/1e6)+' MB. Robot phone voice speaks until it\u2019s ready.')}
+  if(m.type==='progress'){if(!isSys(voiceSel))voiceStatus('Natural voice: downloading (one time only) '+Math.round(m.loaded/1e6)+' of '+Math.round((m.total||(IOS?92e6:326e6))/1e6)+' MB. Robot phone voice speaks until it\u2019s ready.')}
   else if(m.type==='ready'){try{localStorage.removeItem('trVoiceLoading')}catch(e){}engineReady=true;engineDevice=m.device||engineDevice;readyText()}
   else if(m.type==='audio'){const w=ttsWait.get(m.id);ttsWait.delete(m.id);if(w)w.resolve(new Blob([m.wav],{type:'audio/wav'}))}
   else if(m.type==='error'){
@@ -802,17 +841,17 @@ function onTts({data:m}){
 $('voice').onchange=()=>{
   voiceSel=$('voice').value;localStorage.setItem('trVoice',voiceSel);
   hush();readyText();
-  if(voiceSel!=='phone'&&!engineReady)loadEngine();
+  if(!isSys(voiceSel)&&!engineReady)loadEngine();
 };
 $('vtest').onclick=()=>{
   unlockAudio();
   const line='In half a mile, turn right onto Lake Avenue.';
-  if(voiceSel==='phone'){phoneSay(line,true);return}
+  if(isSys(voiceSel)){phoneSay(line,true);return}
   if(!voiceReady){$('vstat').classList.add('bad');if(!ttsW)loadEngine();return} // status says how far the download is
   say(line,true);
 };
-if(crashed){$('voice').value='phone';voiceStatus('The natural voice used up this phone\u2019s memory and the page crashed, so it\u2019s switched off. Using the phone voice.','bad')}
-else if(voiceSel!=='phone')loadEngine(); // starts the one-time download in the background on first visit
+if(crashed){voiceStatus('The natural voice used up this phone\u2019s memory and the page crashed, so it\u2019s switched off. Using the phone voice.','bad')}
+else if(!isSys(voiceSel))loadEngine(); // starts the one-time download in the background on first visit
 const made=new Map(); // voice|text -> Promise<Blob>, for lines prepared ahead of time
 // pri 0 = needed now (goes first), 1 = made ahead of time.
 function synth(text,pri=0){
@@ -868,7 +907,7 @@ let urgentTalking=0;
 function phoneSay(text,urgent){
   if(muted||!text||!('speechSynthesis' in window))return;
   if(urgent&&!urgentTalking)speechSynthesis.cancel();
-  const u=new SpeechSynthesisUtterance(text);u.lang='en-US';
+  const u=new SpeechSynthesisUtterance(text);const sv=sysVoice();if(sv){u.voice=sv;u.lang=sv.lang}else u.lang='en-US';
   if(urgent){urgentTalking++;u.onend=u.onerror=()=>{urgentTalking=Math.max(0,urgentTalking-1)}}
   speechSynthesis.speak(u);
 }
@@ -937,6 +976,10 @@ function navUpdate(){
   const earlyAt=Math.max(300,Math.min(3200,spd*45)), finalAt=Math.max(50,Math.min(400,spd*8));
   $('banner').style.display='block';
   $('banner').textContent=fmtDist(dk)+'  \u00b7  '+m.instruction;
+  // Time and miles left, and the arrival time, from the route's own times for each stretch.
+  let left=0;for(let j=k;j<mans.length;j++)left+=mans[j].time||0;
+  if(k>0){const p=mans[k-1],span=m.d-p.d;left+=(p.time||0)*(span>0?dk/span:0)}
+  $('sum').textContent=sumText((nav.cum[nav.cum.length-1]-along)/1609.34,left);
   // Make the next lines' audio now, so they play the moment they're due.
   prepare(m.verbal_pre_transition_instruction||m.instruction);
   if(!nav.early.has(k))prepare(alertText(m,Math.min(dk,earlyAt)));
