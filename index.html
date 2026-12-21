@@ -102,7 +102,7 @@ body.closed .warn{display:none}
         <ul id="sugg" role="listbox"></ul>
       </div>
       <button id="star" title="Save as favorite" aria-label="Save as favorite">&#9734;</button>
-      <button id="go">Go</button>
+      <button id="go">Route</button>
     </div>
     <div id="favs" class="chips"></div>
     <div class="voice"><label for="voice">Voice</label><select id="voice"></select><button id="vtest">Test</button></div>
@@ -470,7 +470,7 @@ async function routeTo(reroute){
   if(!r.ok||!j.trip){if(!reroute){setErr(j.error||'No truck route found.');$('sum').textContent=''}return false}
   if(!loaded)await new Promise(res=>map.once('load',res));
   const trips=[j.trip,...(j.alternates||[]).map(a=>a.trip)].filter(Boolean);
-  if(!reroute&&trips.length>1){showChoices(trips);return true}
+  if(!reroute){showChoices(trips);return true} // always show the route(s) first; driving starts on Go
   useTrip(j.trip,reroute);
   return true;
 }
@@ -520,16 +520,16 @@ function showChoices(trips){
   const box=$('choices');box.innerHTML='';
   trips.forEach((t,i)=>{
     const b=document.createElement('button');b.className='choice';
-    const big=document.createElement('b');big.textContent=Math.round(t.summary.time/60)+' min \u00b7 '+t.summary.length.toFixed(1)+' mi'+(t.summary.time===fastest?'  (fastest)':'');
+    const big=document.createElement('b');big.textContent=Math.round(t.summary.time/60)+' min \u00b7 '+t.summary.length.toFixed(1)+' mi'+(trips.length===1?'  (only truck route)':t.summary.time===fastest?'  (fastest)':'');
     const sm=document.createElement('small');sm.textContent=viaText(t)?'via '+viaText(t):'';
     b.append(big,sm);b.onclick=()=>selectChoice(i);
     box.appendChild(b);
   });
-  const go=document.createElement('button');go.id='startroute';go.className='big';go.textContent='Start this route';
+  const go=document.createElement('button');go.id='startroute';go.className='big';go.textContent='Go \u25B6';
   go.onclick=()=>{keepAwake();useTrip(choiceTrips[choiceSel],false)};
   box.appendChild(go);
   box.hidden=false;
-  $('sum').textContent='Pick a route, then Start:';$('steps').innerHTML='';showDirs(false);$('dirbtn').style.display='none';
+  $('sum').textContent=trips.length>1?'Pick a route, then tap Go:':'Your route. Tap Go to start:';$('steps').innerHTML='';showDirs(false);$('dirbtn').style.display='none';
   map.resize(); // the cards just took space from the map: fit the routes into what's left
   const bb=new maplibregl.LngLatBounds();for(const f of choiceFeats)for(const c of f.geometry.coordinates)bb.extend(c);
   map.jumpTo({padding:ZERO,pitch:0,bearing:0});
