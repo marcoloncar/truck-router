@@ -566,13 +566,17 @@ function placeText(p){
   const rest=[first===p.name&&street?street:'',town,p.state,p.postcode].filter(Boolean);
   return {first,rest:rest.join(', ')};
 }
-function hideSug(){$('sugg').style.display='none';$('dest').setAttribute('aria-expanded','false');sugItems=[];sugOn=-1}
+let sugClosedAt=0, sugPress=false;
+function hideSug(){$('sugg').style.display='none';sugPress=false;$('dest').setAttribute('aria-expanded','false');sugItems=[];sugOn=-1}
 function drawSug(){
   const ul=$('sugg');ul.innerHTML='';
   sugItems.forEach((it,i)=>{
     const li=document.createElement('li');li.setAttribute('role','option');if(i===sugOn)li.className='on';
     li.textContent=it.first;const sm=document.createElement('small');sm.textContent=it.rest+(it.mi!=null?'  \u00b7  '+(it.mi<10?it.mi.toFixed(1):Math.round(it.mi))+' mi':'');li.appendChild(sm);
-    li.addEventListener('pointerdown',e=>{e.preventDefault();pick(it)});
+    // Pick on the finished tap (click), not on touch-down: picking on touch-down closed the list
+    // under the finger, and the end of the tap then landed on the favorite button beneath it.
+    li.addEventListener('pointerdown',e=>{e.preventDefault();sugPress=true});
+    li.addEventListener('click',()=>pick(it));
     ul.appendChild(li);
   });
   ul.style.display=sugItems.length?'block':'none';
@@ -583,7 +587,7 @@ function drawSug(){
 // and look up the exact house when it's picked (the full search estimates numbers along a street).
 let sugQuery='', pickFallback=null;
 function pick(it){
-  hideSug();$('dest').blur();pickFallback=null;
+  sugClosedAt=Date.now();hideSug();$('dest').blur();pickFallback=null;
   $('dest').value=it.text;
   if(it.exact)picked=null;
   else if(it.house){picked=null;pickFallback=it} // find the house; the street if the house isn't known
@@ -648,7 +652,10 @@ $('dest').addEventListener('keydown',e=>{
   else if(e.key==='Escape')hideSug();
   else if(e.key==='Enter'){if(sugOn>=0)pick(sugItems[sugOn]);else{sugSeq++;route()}}
 });
-$('dest').addEventListener('blur',()=>setTimeout(hideSug,150));
+$('dest').addEventListener('blur',()=>setTimeout(()=>{if(!sugPress)hideSug()},150)); // a slow tap on the list keeps it open
+document.addEventListener('pointerdown',e=>{if(!$('sugg').contains(e.target)){sugPress=false;if(document.activeElement!==$('dest'))hideSug()}},true);
+// Safety net: the tap that picked a suggestion never counts as a tap on a favorite below it.
+$('favs').addEventListener('click',e=>{if(Date.now()-sugClosedAt<700){e.stopPropagation();e.preventDefault()}},true);
 
 // ---- Favorites (kept on this phone) ----
 let favs;
